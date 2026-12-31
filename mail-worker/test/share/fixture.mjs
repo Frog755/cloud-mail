@@ -4,7 +4,10 @@ import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const file = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
-export const up = file('sql/code-share.up.sql');
+export const legacy = file('sql/code-share.up.sql');
+export const upgrade = file('sql/code-share-any.up.sql');
+export const rollback = file('sql/code-share-any.down.sql');
+export const up = legacy + upgrade;
 export const down = file('sql/code-share.down.sql');
 const init = file('src/init/init.js');
 const stub = source => ({url:'data:text/javascript,' + encodeURIComponent(source),shortCircuit:true});
@@ -40,15 +43,16 @@ const { default: jwt } = await import('../../src/utils/jwt-utils.js');
 export const origin = 'https://mail.example.test';
 export const target = { accountId:11, address:'one@example.test', minutes:15 };
 
-export async function fixture() {
+export async function fixture(schema = up) {
 	const sql = new DatabaseSync(':memory:');
-	for (const table of ['user','account','email','role','role_perm','perm']) {
+	for (const table of ['user','account','email','role','role_perm','perm','setting']) {
 		const ddl = init.split('CREATE TABLE IF NOT EXISTS ' + table + ' (')[1].split(String.fromCharCode(96))[0];
 		sql.exec('CREATE TABLE ' + table + ' (' + ddl);
 	}
 	sql.exec(init.match(/ALTER TABLE email ADD COLUMN code [^;]+;/)[0]);
 	sql.exec(`
 		CREATE UNIQUE INDEX idx_account_email_nocase ON account (email COLLATE NOCASE);
+		INSERT INTO setting(receive,no_recipient) VALUES(0,0);
 		INSERT INTO role(role_id,name) VALUES(1,'default');
 		INSERT INTO perm(perm_id,name,perm_key) VALUES(22,'query','account:query');
 		INSERT INTO role_perm(role_id,perm_id) VALUES(1,22);
@@ -56,16 +60,16 @@ export async function fixture() {
 		INSERT INTO account(account_id,user_id,email) VALUES
 			(10,1,'main@example.test'), (11,1,'one@example.test'), (12,1,'two@example.test'), (21,2,'three@example.test');
 	`);
-	sql.exec(up);
+	sql.exec(schema);
 	const tokens = new Map();
 	// Exercise main's real settingService.query/load with a versioned KV entry.
 	// The bundled Worker smoke test covers cold initialization with D1.
-	tokens.set('setting:', {version:300, emailPrefixFilter:'', autoRefresh:2});
+	tokens.set('setting:', {version:300, receive:0, noRecipient:0, emailPrefixFilter:'', autoRefresh:2});
 	const env = {
 		jwt_secret: crypto.randomUUID(), CODE_SHARE_ORIGIN:origin, CODE_SHARE_OWNERS:'1,2',
 		CODE_SHARE_LIMIT:{ limit: async () => ({success:true}) },
 		permissions:['account:query'],
-		domain:['example.test'],
+		domain:['example.test','frog755.cc.cd'],
 		kv:{ get: async id => structuredClone(tokens.get(id)) },
 		db:{ prepare(query) {
 			const s = sql.prepare(query);

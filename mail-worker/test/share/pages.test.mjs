@@ -58,7 +58,7 @@ test('isolated page scripts, issue -> empty -> poll -> hide -> revoke -> clear',
 	const owner = await open(f,'/api/code-share/manage',true);
 	const {el} = owner;
 	await until(()=>!el.form.hidden && !el.issue.disabled);
-	el.account.selectedIndex = el.account.children.findIndex(item=>item.text===target.address);
+	el.account.value = target.address;
 	el.minutes.value = '15';
 	el.form.onsubmit({preventDefault(){}});
 	await until(()=>!el.result.hidden);
