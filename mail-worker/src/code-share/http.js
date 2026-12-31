@@ -1,4 +1,4 @@
-import { enabled, issue, list, read, revoke } from './store.js';
+import { enabled, issue, list, normalize, read, revoke } from './store.js';
 import { page } from './pages.js';
 
 const headers = {
@@ -72,12 +72,16 @@ export async function manage(c) {
 			const result = await revoke(env.db, owner, data.shareId);
 			return result ? json(result) : unavailable();
 		}
-		if (url.pathname === '/code-share/issue' && fields === 'accountId,address,minutes' &&
-			Number.isSafeInteger(data.accountId) && data.accountId > 0 &&
+		if (url.pathname === '/code-share/issue' && (fields === 'address,minutes' ||
+			(fields === 'accountId,address,minutes' && Number.isSafeInteger(data.accountId) && data.accountId > 0)) &&
 			typeof data.address === 'string' && data.address.length <= 254 &&
-			[5, 15, 30, 60].includes(data.minutes)) {
+			[5, 15, 30, 60, 'permanent'].includes(data.minutes)) {
 			if (!env.CODE_SHARE_LIMIT?.limit) return busy();
-			const result = await issue(env.db, owner, data.accountId, data.address, data.minutes);
+			const address = normalize(data.address);
+			if (!address) return unavailable();
+			const settings = c.get('setting');
+			const result = await issue(env, owner, data.accountId ?? null, address, data.minutes,
+				settings?.receive === 0 && settings.noRecipient === 0);
 			return result ? json(result, 201) : unavailable();
 		}
 		return unavailable();

@@ -1,3 +1,5 @@
+import { shareDomain } from './store.js';
+
 // Separate documents: the visitor never loads Vue, login storage, third-party
 // scripts, analytics or mail HTML. No dynamic data is interpolated into HTML.
 const style = `
@@ -6,9 +8,9 @@ main{max-width:540px;margin:6vh auto;padding:22px}article{padding:clamp(18px,5vw
 header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;color:#12695c;font-weight:700}
 h1{font-size:25px;line-height:1.3;margin:0 0 12px}h2{font-size:17px;margin-top:25px}p,small{font-size:14px;color:#53686c;display:block}
 a{color:#12695c}label{font-weight:600;display:block;margin:15px 0 6px}
-select,textarea,button{font:inherit;border-radius:10px;border:1px solid #ccdada;padding:10px;width:100%;background:white;color:inherit}
+input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid #ccdada;padding:10px;width:100%;background:white;color:inherit}
 button{background:#12695c;color:white;cursor:pointer;border:none;font-weight:600;margin-top:16px}
-button:hover{background:#09534b}button:disabled{opacity:.55;cursor:wait}button:focus-visible,select:focus-visible{outline:3px solid #40b9aa}
+button:hover{background:#09534b}button:disabled{opacity:.55;cursor:wait}input:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid #40b9aa}
 textarea{resize:none;font:14px/1.5 monospace;overflow-wrap:anywhere}#address,strong{overflow-wrap:anywhere}
 #panel{background:#eef8f4;border-radius:12px;padding:18px;text-align:center;margin:20px 0}
 output{display:block;font:700 clamp(27px,8vw,42px) monospace;letter-spacing:.08em;color:#09534b;margin:10px 0;user-select:all}
@@ -19,11 +21,14 @@ section button{width:auto;color:#b23939;background:#fff0ed;font-size:14px;paddin
 
 const manage = `
 <h1>接码链接</h1>
-<p>只选为对方准备的专用附加地址。任何持有链接的人都能看到有效期内最新来信中的验证码，包括登录码和重置码。请勿绑定重要账号。</p>
+<p>请使用专用地址。任何持有链接的人都能看到有效期内最新来信中的验证码，包括登录码和重置码。请勿绑定重要账号。</p>
 <form id="form" hidden>
-<label for="account">收件地址</label><select id="account" required></select>
+<label for="account">收件地址</label><input id="account" list="suggestions" required maxlength="254" placeholder="输入前缀或完整邮箱" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="hint">
+<datalist id="suggestions"></datalist>
+<small id="hint">只填前缀会补上 @${shareDomain}。开启无人收件后无需注册，也可选择自己的附加地址。主邮箱和他人地址不可用。</small>
 <label for="minutes">有效期</label><select id="minutes">
-<option value="5">5 分钟</option><option value="15" selected>15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option></select>
+<option value="5">5 分钟</option><option value="15" selected>15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="permanent">永久</option></select>
+<small id="warning" hidden>永久链接不会自动到期。不再使用时请立即撤销。</small>
 <button id="issue">生成链接</button>
 </form>
 <div id="result" hidden>
@@ -52,18 +57,19 @@ async function api(op, data = {}) {
 	});
 	const value = await response.json();
 	if (value?.code === 401) throw Error('登录已失效，请返回邮箱重新登录。');
+	if (op === 'issue' && response.status === 404) throw Error('无法签发。请检查地址、分享权限和无人收件设置。');
 	if (!response.ok || value?.code) throw Error('请确认分享权限、地址状态和服务配置，刷新后重试。');
 	return value;
 }
 function showActive() {
 	$('active').replaceChildren();
 	for (const account of accounts) {
-		if (!account.shareId || account.expiresAt * 1000 <= Date.now()) continue;
+		if (!account.shareId || (account.expiresAt !== null && account.expiresAt * 1000 <= Date.now())) continue;
 		const row = document.createElement('section');
 		const name = document.createElement('strong');
 		name.textContent = account.address;
 		const time = document.createElement('small');
-		time.textContent = '有效至 ' + date(account.expiresAt);
+		time.textContent = account.expiresAt === null ? '永久有效，可随时撤销' : '有效至 ' + date(account.expiresAt);
 		const button = document.createElement('button');
 		button.textContent = '撤销链接';
 		button.onclick = () => perform(async () => {
@@ -86,17 +92,26 @@ async function perform(action) {
 	catch (err) { message(err.message || '操作失败，请刷新重试。'); }
 	finally { pending = false; $('issue').disabled = false; }
 }
-$('account').onchange = forget;
+$('account').oninput = forget;
+$('minutes').onchange = () => {
+	forget();
+	$('warning').hidden = $('minutes').value !== 'permanent';
+};
 $('form').onsubmit = event => {
 	event.preventDefault();
-	const item = accounts[$('account').selectedIndex];
-	if (!item || pending) return;
-	if (item.shareId && !confirm('重新签发会立即停用这个地址的旧链接。确认继续？')) return;
+	const input = $('account').value.trim();
+	if (!input || pending) return;
+	const address = input.includes('@') ? input : input + '@${shareDomain}';
+	const item = accounts.find(a => a.address.toLowerCase() === address.toLowerCase());
+	if (item?.shareId && !confirm('重新签发会立即停用这个地址的旧链接。确认继续？')) return;
 	perform(async () => {
 		forget();
-		const data = await api('issue', {accountId:item.accountId, address:item.address, minutes:Number($('minutes').value)});
-		item.shareId = data.shareId;
-		item.expiresAt = data.expiresAt;
+		const ttl = $('minutes').value;
+		const data = await api('issue', {address, minutes:ttl === 'permanent' ? ttl : Number(ttl),
+			...(item?.accountId ? {accountId:item.accountId} : {})});
+		const grant = {address:data.address, accountId:data.accountId, shareId:data.shareId, expiresAt:data.expiresAt};
+		if (item) Object.assign(item, grant);
+		else accounts.unshift(grant);
 		$('link').value = data.address + '\\n' + location.origin + '/api/code-share/view#' + data.key;
 		$('result').hidden = false;
 		timer = setTimeout(forget, 60000);
@@ -112,10 +127,12 @@ addEventListener('pagehide', forget);
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 perform(async () => {
 	accounts = await api('list');
-	for (const item of accounts) $('account').add(new Option(item.address));
-	$('form').hidden = !accounts.length;
+	for (const item of accounts) {
+		if (item.accountId) $('suggestions').append(new Option(item.address, item.address));
+	}
+	$('form').hidden = false;
 	showActive();
-	message(accounts.length ? '' : '请先在邮箱中添加一个专用附加地址。');
+	message('');
 });
 setInterval(showActive, 30000);
 `;
@@ -164,12 +181,16 @@ async function check() {
 		if (!response.ok) throw Error();
 		const result = await response.json();
 		if (!key || document.hidden) return;
-		const ttl = result.remaining * 1000 - (performance.now() - start);
-		if (!(ttl > 0)) return stop();
 		clearTimeout(deadline);
-		deadline = setTimeout(stop, ttl);
+		if (result.expiresAt === null && result.remaining === null) {
+			$('expiry').textContent = '永久有效，提供者可随时撤销';
+		} else {
+			const ttl = result.remaining * 1000 - (performance.now() - start);
+			if (!(ttl > 0)) return stop();
+			deadline = setTimeout(stop, ttl);
+			$('expiry').textContent = '有效至 ' + date(result.expiresAt);
+		}
 		$('address').textContent = result.address;
-		$('expiry').textContent = '有效至 ' + date(result.expiresAt);
 		$('panel').hidden = !result.code;
 		$('code').textContent = result.code || '';
 		$('received').textContent = result.code ? date(result.receivedAt) + ' 收到' : '';

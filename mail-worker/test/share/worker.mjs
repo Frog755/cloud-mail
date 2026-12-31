@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createHash, randomBytes } from 'node:crypto';
 import jwt from '../../src/utils/jwt-utils.js';
 
 const require = createRequire(import.meta.url);
@@ -29,7 +30,7 @@ const modules = [
 const mf = new Miniflare(convertV4MiniflareOptions({cf:false, name:'mail',
 	modules, compatibilityDate:'2025-06-04',
 	d1Databases:['db'], kvNamespaces:['kv'],
-	bindings:{domain:['example.test'], jwt_secret, CODE_SHARE_ORIGIN:origin, CODE_SHARE_OWNERS:'1'},
+	bindings:{domain:['example.test','frog755.cc.cd'], jwt_secret, CODE_SHARE_ORIGIN:origin, CODE_SHARE_OWNERS:'1'},
 	ratelimits:{CODE_SHARE_LIMIT:{namespace_id:'755361',simple:{limit:30,period:60}}},
 	outboundService:() => { throw Error('external requests disabled'); }
 }));
@@ -38,10 +39,10 @@ try {
 	const kv = await mf.getKVNamespace('kv','mail');
 	const run = query => db.prepare(query).run();
 	const scalar = query => db.prepare(query).first('n');
-	async function migrate(direction) {
-		const sql = readFileSync(new URL('../../sql/code-share.' + direction + '.sql',import.meta.url),'utf8');
+	async function migrate(direction, name = 'code-share') {
+		const sql = readFileSync(new URL('../../sql/' + name + '.' + direction + '.sql',import.meta.url),'utf8');
 		// Keep trigger bodies intact.
-		const statements = sql.replace(/^--.*$/gm,'').trim().split(/;\s*(?=CREATE |DROP )/);
+		const statements = sql.replace(/^--.*$/gm,'').trim().split(/;\s*(?=CREATE |DROP |INSERT |ALTER )/);
 		await db.batch(statements.map(statement => db.prepare(statement)));
 	}
 	const get = (path, headers={}) => mf.dispatchFetch(origin+'/api/'+path,{headers});
@@ -76,6 +77,12 @@ try {
 	await kv.put('setting:', '{}');
 	await migrate('up');
 	await migrate('up');
+	// A real v1-format grant issued before the first delivery and the table swap.
+	const oldKey = randomBytes(32).toString('hex');
+	await db.prepare(`INSERT INTO code_share
+		(account_id,user_id,address,share_id,key_hash,issued_at,expires_at,after_id)
+		VALUES(2,1,?,?,?,unixepoch(),unixepoch()+900,0)`)
+		.bind(address,crypto.randomUUID(),createHash('sha256').update(oldKey).digest('hex')).run();
 	await receive(address);
 	await config();
 	assert.equal(await scalar("SELECT count(*) n FROM sqlite_master WHERE name GLOB 'code_share*'"),7);
@@ -85,9 +92,40 @@ try {
 	const info = await (await get('my/loginUserInfo',{Authorization})).json();
 	assert.equal(info.data?.codeShareEnabled,true);
 	const target = {accountId:2,address,minutes:5};
+	const orphan = {address:'random.001',minutes:'permanent'};
+	await migrate('up','code-share-any');
+	await migrate('up','code-share-any');
+	assert.equal((await (await read(oldKey)).json()).code,'032156');
+	console.log('PASS populated v1 -> v2 twice, original bearer and tracked delivery preserved');
+	assert.equal((await manage('issue',orphan)).status,404);
+	await run('UPDATE setting SET no_recipient = 0');
+	await kv.put('setting:', '{}');
+	await config();
+	const full = orphan.address + '@frog755.cc.cd';
+	await receive(full);
+	const made = await manage('issue',orphan);
+	assert.equal(made.status,201);
+	const grant = await made.json();
+	assert.equal(grant.expiresAt,null);
+	assert.equal(grant.address,full);
+	assert.equal((await (await read(grant.key)).json()).code,null);
+	await receive('random.002@frog755.cc.cd');
+	assert.equal((await (await read(grant.key)).json()).code,null);
+	await receive(full.toUpperCase());
+	assert.equal(await scalar("SELECT count(*) n FROM email WHERE account_id=0 AND user_id=0 AND status=7 AND is_del=0"),3);
+	assert.equal(await scalar("SELECT count(*) n FROM account"),2);
+	assert.equal((await (await read(grant.key)).json()).code,'032156');
+	assert.equal((await manage('revoke',{shareId:grant.shareId})).status,200);
+	assert.equal((await read(grant.key)).status,404);
+	const rotated = await (await manage('issue',orphan)).json();
+	await run("INSERT INTO account(account_id,user_id,email) VALUES(3,1,'RANDOM.001@frog755.cc.cd')");
+	await run("DELETE FROM account WHERE account_id=3");
+	assert.equal((await read(rotated.key)).status,404);
+	console.log('PASS migrated D1, closed/open catch-all, MIME -> (0,0,7), exact envelope, permanent revoke, claim/delete');
 	const res = await manage('issue',target);
 	assert.equal(res.status,201);
 	const {key,shareId} = await res.json();
+	assert.equal((await read(oldKey)).status,404);
 	assert.equal((await (await read(key)).json()).code,null);
 	await receive('extra+other@example.test');
 	assert.equal((await (await read(key)).json()).code,null);
@@ -102,6 +140,9 @@ try {
 	assert.equal((await (await manage('issue',target)).json()).code,403);
 	assert.equal((await manage('revoke',{shareId})).status,200);
 	assert.equal((await read(key)).status,404);
+	await migrate('down','code-share-any');
+	await migrate('down','code-share-any');
+	assert.equal(await scalar("SELECT count(*) n FROM code_share WHERE account_id=2 AND revoked_at IS NOT NULL"),1);
 	await migrate('down');
 	await migrate('down');
 	await receive(address);

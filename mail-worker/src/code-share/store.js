@@ -1,6 +1,32 @@
 // D1 default sessions read from the primary. Do not cache grant lookups.
-const eligible = `a.status = 0 AND a.is_del = 0 AND u.status = 0 AND u.is_del = 0
-	AND a.email <> u.email COLLATE NOCASE`;
+export const shareDomain = 'frog755.cc.cd';
+
+function acceptsDomain(env) {
+	const domains = typeof env.domain === 'string' ? JSON.parse(env.domain) : env.domain;
+	return Array.isArray(domains) && domains.some(d => d.toLowerCase() === shareDomain);
+}
+
+export function normalize(value) {
+	const parts = value.trim().split('@');
+	if (parts.length > 2) return null;
+	const [local, domain = shareDomain] = parts;
+	if (!/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/.test(local) ||
+		local.startsWith('.') || local.endsWith('.') || local.includes('..') ||
+		!/^[a-zA-Z0-9.-]+$/.test(domain)) return null;
+	return (local + '@' + domain).toLowerCase();
+}
+
+// SQL uses the same predicate at issue and read time. A missing/disabled
+// account must never silently turn an account grant into a catch-all grant.
+const eligible = `u.status = 0 AND u.is_del = 0
+	AND NOT EXISTS (SELECT 1 FROM user login
+		WHERE login.email COLLATE NOCASE IN (s.address, s.base_address))
+	AND ((s.account_id IS NOT NULL AND a.account_id = s.account_id AND a.user_id = u.user_id
+			AND a.email = s.address COLLATE NOCASE AND a.status = 0 AND a.is_del = 0)
+		OR (s.account_id IS NULL AND substr(s.address, instr(s.address, '@') + 1) = ?
+			AND EXISTS (SELECT 1 FROM setting WHERE receive = 0 AND no_recipient = 0)
+			AND NOT EXISTS (SELECT 1 FROM account claimed
+				WHERE claimed.email COLLATE NOCASE IN (s.address, s.base_address))))`;
 
 export function enabled(env, userId) {
 	return Number.isSafeInteger(userId) && userId > 0 &&
@@ -22,28 +48,44 @@ export async function list(db, owner) {
 		       s.expires_at AS expiresAt
 		FROM account a JOIN user u ON u.user_id = a.user_id
 		LEFT JOIN code_share s ON s.account_id = a.account_id AND s.user_id = a.user_id
-			AND s.address = a.email AND s.revoked_at IS NULL AND s.expires_at > unixepoch()
-		WHERE a.user_id = ? AND ${eligible}
-		ORDER BY s.expires_at DESC, a.account_id DESC`).bind(owner).all();
+			AND s.address = a.email AND s.revoked_at IS NULL
+			AND (s.expires_at IS NULL OR s.expires_at > unixepoch())
+		WHERE a.user_id = ? AND a.status = 0 AND a.is_del = 0 AND u.status = 0 AND u.is_del = 0
+			AND NOT EXISTS (SELECT 1 FROM user login WHERE login.email = a.email COLLATE NOCASE)
+		UNION ALL
+		SELECT NULL, address, share_id, expires_at FROM code_share
+		WHERE user_id = ? AND account_id IS NULL AND revoked_at IS NULL
+			AND (expires_at IS NULL OR expires_at > unixepoch())
+		ORDER BY expiresAt DESC, accountId DESC`).bind(owner, owner).all();
 	return results;
 }
 
-export async function issue(db, owner, accountId, address, minutes) {
+export async function issue(env, owner, accountId, address, minutes, receiveOpen) {
 	const key = hex(crypto.getRandomValues(new Uint8Array(32)));
-	// Authorize, capture the mail watermark and rotate atomically. A stale UI
-	// cannot issue for an address that has been renamed or reassigned.
-	const row = await db.prepare(`
+	const base = address.replace(/\+[^@]*@/, '@');
+	// Resolve the exact address, authorize, capture the watermark and rotate
+	// in one statement. For +tags reserve the fallback address as well.
+	const row = await env.db.prepare(`
+		WITH candidate AS (
+			SELECT input.*, exact.account_id
+			FROM (SELECT ? AS address, ? AS base_address) input
+			LEFT JOIN account exact ON exact.email = input.address COLLATE NOCASE
+		)
 		INSERT INTO code_share (user_id, account_id, address, share_id, key_hash, issued_at, expires_at, after_id)
-		SELECT a.user_id, a.account_id, a.email, ?, ?, unixepoch(), unixepoch() + ?,
+		SELECT u.user_id, s.account_id, s.address, ?, ?, unixepoch(), unixepoch() + ?,
 		       (SELECT coalesce(max(email_id),0) FROM email)
-		FROM account a JOIN user u ON u.user_id = a.user_id
-		WHERE a.user_id = ? AND a.account_id = ? AND a.email = ? AND ${eligible}
-		ON CONFLICT(account_id) DO UPDATE SET
-			user_id = excluded.user_id, address = excluded.address, share_id = excluded.share_id,
+		FROM candidate s JOIN user u ON u.user_id = ?
+		LEFT JOIN account a ON a.account_id = s.account_id
+		WHERE (? IS NULL OR s.account_id = ?) AND ${eligible}
+		ON CONFLICT(address) DO UPDATE SET
+			user_id = excluded.user_id, account_id = excluded.account_id, share_id = excluded.share_id,
 			key_hash = excluded.key_hash, issued_at = excluded.issued_at, expires_at = excluded.expires_at,
 			after_id = excluded.after_id, revoked_at = NULL, latest_id = NULL
-		RETURNING address, share_id AS shareId, expires_at AS expiresAt
-	`).bind(crypto.randomUUID(), await digest(key), minutes * 60, owner, accountId, address).first();
+		WHERE code_share.user_id = excluded.user_id OR revoked_at IS NOT NULL OR expires_at <= unixepoch()
+		RETURNING address, account_id AS accountId, share_id AS shareId, expires_at AS expiresAt
+	`).bind(address, base, crypto.randomUUID(), await digest(key),
+		minutes === 'permanent' ? null : minutes * 60, owner, accountId, accountId,
+		receiveOpen && acceptsDomain(env) ? shareDomain : null).first();
 	return row && { ...row, key };
 }
 
@@ -74,25 +116,26 @@ export async function read(env, key) {
 		       substr(e.subject,1,512) AS subject, substr(e.text,1,8192) AS plain,
 		       substr(e.content,1,16384) AS html
 		FROM code_share s
-		JOIN account a ON a.account_id = s.account_id AND a.user_id = s.user_id AND a.email = s.address
+		LEFT JOIN account a ON a.account_id = s.account_id
 		JOIN user u ON u.user_id = s.user_id
 		LEFT JOIN email e ON e.email_id = s.latest_id AND e.email_id > s.after_id
-			AND e.user_id = s.user_id AND e.account_id = s.account_id
-			AND e.to_email = s.address COLLATE NOCASE AND e.type = 0 AND e.status = 0 AND e.is_del = 0
+			AND ((e.user_id = s.user_id AND e.account_id = s.account_id AND e.status = 0)
+				OR (s.account_id IS NULL AND e.user_id = 0 AND e.account_id = 0 AND e.status = 7))
+			AND e.to_email = s.address COLLATE NOCASE AND e.type = 0 AND e.is_del = 0
 			AND unixepoch(e.create_time) BETWEEN s.issued_at AND unixepoch()
-			AND unixepoch(e.create_time) < s.expires_at
+			AND (s.expires_at IS NULL OR unixepoch(e.create_time) < s.expires_at)
 		WHERE s.key_hash = ? AND s.revoked_at IS NULL
-			AND s.issued_at <= unixepoch() AND s.expires_at > unixepoch() AND ${eligible}
+			AND s.issued_at <= unixepoch() AND (s.expires_at IS NULL OR s.expires_at > unixepoch()) AND ${eligible}
 			AND (u.email = ? OR EXISTS (
 				SELECT 1 FROM role r JOIN role_perm rp ON rp.role_id = r.role_id
 				JOIN perm p ON p.perm_id = rp.perm_id
 				WHERE r.role_id = u.type AND p.type = 2 AND p.perm_key = 'account:query'
 			))
-	`).bind(await digest(key), env.admin || null).first();
+	`).bind(await digest(key), acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
 	if (!row || !enabled(env, row.user_id)) return null;
 	const code = extract(row);
 	return {
 		address: row.address, code, receivedAt: code ? row.received : null,
-		expiresAt: row.expires_at, remaining: row.expires_at - row.now
+		expiresAt: row.expires_at, remaining: row.expires_at === null ? null : row.expires_at - row.now
 	};
 }
