@@ -1,0 +1,11 @@
+# Merge the two variable names into the existing [vars], or set them
+# in the dashboard with keep_vars=true. Empty owners disables the feature.
+[vars]
+CODE_SHARE_ORIGIN = "https://mail.frog755.cc.cd"
+CODE_SHARE_OWNERS = ""
+
+# Already declared in wrangler.toml. Copy only for a separate environment/config.
+[[ratelimits]]
+name = "CODE_SHARE_LIMIT"
+namespace_id = "755361"
+simple = { limit = 30, period = 60 }
