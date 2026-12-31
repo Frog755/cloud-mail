@@ -99,7 +99,8 @@ try {
 	const address = await owner.inputValue('#email');
 	const url = await owner.inputValue('#link');
 	assert.equal(address,'new.123@frog755.cc.cd');
-	assert.ok(url.startsWith(origin + '/api/code-share/view#') && new URL(url).hash.length===65);
+	assert.ok(url.startsWith(origin + '/api/code-share/view#' + address + '/'));
+	assert.ok(/^[a-f0-9]{64}$/.test(new URL(url).hash.split('/')[1]));
 	for (const [label,expected] of [['复制邮箱',address],['复制链接',url],['复制完整信息','邮箱账号：'+address+'\n接码链接：'+url]]) {
 		await owner.getByRole('button',{name:label,exact:true}).click();
 		assert.ok(await owner.evaluate(()=>window.copied)===expected);
@@ -136,6 +137,7 @@ try {
 	await guest.goto(url);
 	await guest.waitForSelector('#refresh:not([hidden])');
 	assert.ok(!guest.url().includes('#'));
+	assert.equal(await guest.textContent('#address'),address);
 	assert.ok(await guest.isHidden('#code'));
 	assert.equal(await guest.evaluate(()=>localStorage.length + sessionStorage.length),0);
 	await fits(guest);

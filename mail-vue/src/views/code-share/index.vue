@@ -220,7 +220,9 @@ function issue() {
       feedback('链接已生成，切换页面后结果已清除。可在下方撤销。')
       return
     }
-    result.value = {...grant, url:location.origin + '/api/code-share/view#' + key}
+    // Keep both fields in the fragment. Escape delimiters in the local part.
+    const mailbox = encodeURIComponent(grant.address).replace('%40', '@').replace(/%2B/g, '+')
+    result.value = {...grant, url:location.origin + '/api/code-share/view#' + mailbox + '/' + key}
     clearAt.value = Date.now() + 60000
     timer = setTimeout(dismiss,60000)
     nextTick(() => document.getElementById('result')?.scrollIntoView({block:'nearest'}))

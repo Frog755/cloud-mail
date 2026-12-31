@@ -45,8 +45,10 @@ export async function route(req, env, url, authenticated) {
 			const value = req.headers.get(op === 'read' ? 'X-Share-Before' : 'X-Share-Message');
 			if (value !== null && (!/^[1-9][0-9]{0,15}$/.test(value) || !Number.isSafeInteger(Number(value)))) return unavailable();
 			if (op === 'message' && value === null) return unavailable();
-			const result = op === 'message' ? await message(env, key, Number(value))
-				: await read(env, key, value === null ? undefined : Number(value));
+			const mailbox = req.headers.get('X-Share-Address');
+			if (mailbox !== null && (mailbox.length > 254 || normalize(mailbox) !== mailbox)) return unavailable();
+			const result = op === 'message' ? await message(env, key, Number(value), mailbox)
+				: await read(env, key, value === null ? undefined : Number(value), mailbox);
 			return result ? json(result) : unavailable();
 		}
 		if (!['list', 'issue', 'revoke'].includes(op)) return unavailable();

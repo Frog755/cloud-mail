@@ -128,7 +128,7 @@ const delivered = `((e.user_id = s.user_id AND e.account_id = s.account_id AND e
 			AND e.to_email = s.address COLLATE NOCASE AND e.type = 0 AND e.is_del = 0
 			AND unixepoch(e.create_time) <= unixepoch()`;
 
-export async function read(env, key, before) {
+export async function read(env, key, before, mailbox = null) {
 	const inboxHash = await digest('inbox:' + key);
 	const row = await env.db.prepare(`
 		SELECT s.user_id, s.address, s.expires_at, s.key_hash, unixepoch() AS now,
@@ -141,7 +141,7 @@ export async function read(env, key, before) {
 			AND (s.expires_at IS NULL OR unixepoch(e.create_time) < s.expires_at)
 		${authorized}
 	`).bind(inboxHash, await digest(key), acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
-	if (!row || !enabled(env, row.user_id)) return null;
+	if (!row || !enabled(env, row.user_id) || (mailbox !== null && row.address !== mailbox)) return null;
 	const code = extract(row);
 	const result = {
 		address: row.address, code, receivedAt: code ? row.received : null,
@@ -183,15 +183,15 @@ function bodyText(html) {
 	return document.textContent?.trim() || Array.from(document.childNodes, el => el.textContent).join('').trim();
 }
 
-export async function message(env, key, id) {
+export async function message(env, key, id, mailbox = null) {
 	const row = await env.db.prepare(`
-		SELECT s.user_id, ${summary}, e.text, e.content
+		SELECT s.user_id, s.address, ${summary}, e.text, e.content
 		${grant}
 		LEFT JOIN email e ON ${delivered} AND e.email_id = ?
 		${authorized}
 	`).bind(id, await digest('inbox:' + key), null, acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
-	if (!row || !enabled(env, row.user_id)) return null;
+	if (!row || !enabled(env, row.user_id) || (mailbox !== null && row.address !== mailbox)) return null;
 	if (row.id === null) return { mail: null };
-	const { user_id, text, content, ...mail } = row;
+	const { user_id, address, text, content, ...mail } = row;
 	return { mail: { ...mail, body: text?.trim() ? text : bodyText(content) } };
 }
