@@ -100,8 +100,8 @@ export async function revoke(db, owner, shareId) {
 // adjacent to an explicit code label. Never surface the source text.
 function extract(row) {
 	if (/^(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{4,8}$/.test(row.code || '')) return row.code;
-	const body = (row.html || '').replace(/<[^>]{1,512}>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ');
-	const label = /(?:验证码|驗證碼|校验码|动态码|\bverification code|\bsecurity code|\bone[- ]time code|\bOTP)\s*(?:is\b|为|是)?[\s:：-]{0,12}([0-9]{4,8})(?![a-zA-Z0-9])/i;
+	const body = (row.html || '').replace(/<[^>]{1,512}>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/\s+/g, ' ');
+	const label = /(?:验证码|驗證碼|校验码|动态码|登录码|登入码|登錄碼|登入碼|\b(?:login|sign[- ]?in|verification|security|one[- ]time)\s+code|\bOTP)\s*(?:is\b|为|是)?[\s:：-]{0,12}([0-9]{4,8})(?![a-zA-Z0-9])/i;
 	for (const part of [row.subject, row.plain, body]) {
 		const match = part?.match(label);
 		if (match) return match[1];
