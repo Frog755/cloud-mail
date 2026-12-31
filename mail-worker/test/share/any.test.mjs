@@ -164,3 +164,42 @@ test('short options still expire on unregistered addresses, permanent own extra 
 	sql.exec('DELETE FROM account WHERE account_id=11');
 	assert.equal((await read(key)).status,404);
 });
+
+test('product TTL boundaries and reversible upgrade preserve only compatible grants',async()=>{
+	const {product,undoProduct} = await import('./fixture.mjs');
+	const {sql,post,issue,mail,read,get} = await fixture(legacy+upgrade);
+	const old = await issue();
+	const forever = await issue(permanent);
+	const revoked = await issue({...permanent,address:'revoked'});
+	await post('revoke',{shareId:revoked.shareId});
+	mail();
+	sql.exec(product);
+	sql.exec(product);
+	assert.equal((await get(old.key)).code,'012345');
+	assert.equal((await read(forever.key)).status,200);
+	assert.equal((await read(revoked.key)).status,404);
+	const grants = [];
+	for (const minutes of [1,17,60,61,1440,43200]) {
+		const grant = await issue({address:'ttl'+minutes,minutes});
+		assert.equal(grant.expiresAt-grant.issuedAt,minutes*60);
+		assert.equal((await read(grant.key)).status,200);
+		grants.push(grant);
+	}
+	assert.throws(()=>sql.exec('UPDATE code_share SET expires_at=issued_at+2592001'),/CHECK/);
+	for (const minutes of [0,1.2,-1,43201,'80',null,[],{}]) {
+		assert.equal((await post('issue',{...target,minutes})).status,404);
+	}
+	assert.equal((await post('issue',{address:'main@example.test',minutes:720})).status,404);
+	assert.equal((await post('issue',{address:'three@example.test',minutes:720})).status,404);
+	sql.exec(undoProduct);
+	sql.exec(undoProduct);
+	assert.throws(()=>sql.exec('UPDATE code_share SET expires_at=issued_at+3601'),/CHECK/);
+	sql.exec(product);
+	for (const grant of grants) {
+		assert.equal((await read(grant.key)).status,grant.expiresAt-grant.issuedAt>3600 ? 404 : 200);
+	}
+	assert.equal((await get(old.key)).code,'012345');
+	assert.equal((await read(forever.key)).status,200);
+	assert.equal((await read(revoked.key)).status,404);
+	assert.equal(sql.prepare("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'code_share_%'").get().n,7);
+});

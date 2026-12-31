@@ -1,4 +1,5 @@
 const zh = {
+    codeShare: '接码链接',
     inbox: '收件箱',
     compose: '撰写邮件',
     drafts: '草稿箱',

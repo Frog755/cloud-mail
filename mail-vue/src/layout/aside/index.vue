@@ -30,6 +30,13 @@
           <Icon icon="solar:star-line-duotone" width="20" height="20" />
           <span class="menu-name" style="margin-left: 16px">{{$t('starred')}}</span>
         </el-menu-item>
+        <el-menu-item v-if="canManageShares()" index="code-share" @click="router.push({name: 'code-share'})"
+                      :class="{'choose-item': route.meta.name === 'code-share'}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 3l-1.6 1.6M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21l1.6-1.6"/>
+          </svg>
+          <span class="menu-name" style="margin-left: 16px">{{$t('codeShare')}}</span>
+        </el-menu-item>
         <el-menu-item @click="router.push({name: 'setting'})" index="setting"
                       :class="route.meta.name === 'setting' ? 'choose-item' : ''">
           <Icon icon="fluent:settings-48-regular" width="20" height="20" />
@@ -74,6 +81,7 @@
 </template>
 
 <script setup>
+import {canManageShares} from "@/perm/perm.js";
 import router from "@/router/index.js";
 import {computed} from "vue";
 import { useRoute } from "vue-router";

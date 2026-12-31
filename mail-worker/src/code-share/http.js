@@ -22,7 +22,7 @@ function sameOrigin(req, url) {
 	return origin === url.origin || (origin === 'null' && req.headers.get('Sec-Fetch-Site') === 'same-origin');
 }
 
-// Only two script-only page shells and one key-only operation bypass login.
+// The legacy redirect, visitor shell and key-only read bypass login.
 // Everything else still passes through Cloud Mail session authentication.
 export async function route(req, env, url, authenticated) {
 	try {
@@ -30,7 +30,10 @@ export async function route(req, env, url, authenticated) {
 			return unavailable();
 		}
 		const op = url.pathname.slice(prefix.length);
-		if (req.method === 'GET' && (op === 'view' || op === 'manage')) return page(op, headers);
+		if (req.method === 'GET' && op === 'manage') {
+			return new Response(null, { status:302, headers:{...headers, Location:'/code-share'} });
+		}
+		if (req.method === 'GET' && op === 'view') return page(headers);
 		if (req.method !== 'POST' || !sameOrigin(req, url)) return unavailable();
 		if (op === 'read') {
 			const key = req.headers.get('X-Share-Key') || '';
@@ -75,7 +78,7 @@ export async function manage(c) {
 		if (url.pathname === '/code-share/issue' && (fields === 'address,minutes' ||
 			(fields === 'accountId,address,minutes' && Number.isSafeInteger(data.accountId) && data.accountId > 0)) &&
 			typeof data.address === 'string' && data.address.length <= 254 &&
-			[5, 15, 30, 60, 'permanent'].includes(data.minutes)) {
+			(data.minutes === 'permanent' || (Number.isSafeInteger(data.minutes) && data.minutes >= 1 && data.minutes <= 43200))) {
 			if (!env.CODE_SHARE_LIMIT?.limit) return busy();
 			const address = normalize(data.address);
 			if (!address) return unavailable();
