@@ -103,6 +103,29 @@ test('only post-issue completed 0/0/NOONE exact envelope, no fallback or body',a
 	assert.equal((await get(key)).code,null);
 });
 
+test('HTML login code without native extraction or any account rows', async () => {
+	const {sql,issue,mail,get} = await fixture();
+	sql.exec('DELETE FROM account');
+	const {key,accountId} = await issue(permanent);
+	assert.equal(accountId,null);
+	const digits = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6,'0');
+	const id = mail({...orphan, status:6, is_del:1, code:'', text:null,
+		subject:'App code ' + digits,
+		content:'<div>Login code</div>\n                <strong>' + digits + '</strong>'});
+	assert.equal((await get(key)).code,null);
+	sql.prepare('UPDATE email SET status=7,is_del=0 WHERE email_id=?').run(id);
+	assert.ok((await get(key)).code === digits);
+	assert.equal(sql.prepare('SELECT count(*) n FROM account').get().n,0);
+	for (const label of ['Sign-in code is:', 'Sign in code', '登录码为', '登入碼：']) {
+		mail({...orphan,code:'',text:label + ' ' + digits});
+		assert.ok((await get(key)).code === digits);
+	}
+	for (const label of ['App code', 'Order code', 'Login', 'Catalogin code']) {
+		mail({...orphan,code:'',subject:label + ' ' + digits});
+		assert.ok((await get(key)).code === null);
+	}
+});
+
 test('site setting, domain, owner and role checked again for permanent links',async()=>{
 	const {post,read,issue,env,sql,tokens} = await fixture();
 	const {key} = await issue(permanent);
