@@ -1,4 +1,5 @@
 const en = {
+    codeShare: 'Code links',
     inbox: 'Inbox',
     compose: 'Compose',
     drafts: 'Drafts',

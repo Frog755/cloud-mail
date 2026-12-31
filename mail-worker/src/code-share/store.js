@@ -45,7 +45,7 @@ async function digest(key) {
 export async function list(db, owner) {
 	const { results } = await db.prepare(`
 		SELECT a.account_id AS accountId, a.email AS address, s.share_id AS shareId,
-		       s.expires_at AS expiresAt
+		       s.expires_at AS expiresAt, s.issued_at AS issuedAt, unixepoch() AS serverTime
 		FROM account a JOIN user u ON u.user_id = a.user_id
 		LEFT JOIN code_share s ON s.account_id = a.account_id AND s.user_id = a.user_id
 			AND s.address = a.email AND s.revoked_at IS NULL
@@ -53,7 +53,7 @@ export async function list(db, owner) {
 		WHERE a.user_id = ? AND a.status = 0 AND a.is_del = 0 AND u.status = 0 AND u.is_del = 0
 			AND NOT EXISTS (SELECT 1 FROM user login WHERE login.email = a.email COLLATE NOCASE)
 		UNION ALL
-		SELECT NULL, address, share_id, expires_at FROM code_share
+		SELECT NULL, address, share_id, expires_at, issued_at, unixepoch() FROM code_share
 		WHERE user_id = ? AND account_id IS NULL AND revoked_at IS NULL
 			AND (expires_at IS NULL OR expires_at > unixepoch())
 		ORDER BY expiresAt DESC, accountId DESC`).bind(owner, owner).all();
@@ -82,7 +82,7 @@ export async function issue(env, owner, accountId, address, minutes, receiveOpen
 			key_hash = excluded.key_hash, issued_at = excluded.issued_at, expires_at = excluded.expires_at,
 			after_id = excluded.after_id, revoked_at = NULL, latest_id = NULL
 		WHERE code_share.user_id = excluded.user_id OR revoked_at IS NOT NULL OR expires_at <= unixepoch()
-		RETURNING address, account_id AS accountId, share_id AS shareId, expires_at AS expiresAt
+		RETURNING address, account_id AS accountId, share_id AS shareId, expires_at AS expiresAt, issued_at AS issuedAt, unixepoch() AS serverTime
 	`).bind(address, base, crypto.randomUUID(), await digest(key),
 		minutes === 'permanent' ? null : minutes * 60, owner, accountId, accountId,
 		receiveOpen && acceptsDomain(env) ? shareDomain : null).first();

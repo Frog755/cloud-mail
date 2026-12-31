@@ -26,6 +26,10 @@ export function hasPerm(permKey) {
 }
 
 
+export function canManageShares() {
+    return useUserStore().user.codeShareEnabled === true && hasPerm('account:query');
+}
+
 export function permsToRouter(permKeys) {
     const routerList = []
     Object.keys(routers).forEach(perm => {

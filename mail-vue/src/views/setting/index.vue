@@ -25,10 +25,6 @@
         <div>{{$t('emailAccount')}}</div>
         <div>{{ userStore.user.email }}</div>
       </div>
-      <div v-if="userStore.user.codeShareEnabled" class="item setting-row" v-perm="'account:query'">
-        <div>接码链接</div>
-        <a href="/api/code-share/manage" rel="noreferrer">生成和管理链接</a>
-      </div>
       <div class="item setting-row">
         <div>{{$t('password')}}</div>
         <div>

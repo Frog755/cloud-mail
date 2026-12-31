@@ -1,4 +1,5 @@
 import {createRouter, createWebHistory} from 'vue-router'
+import {canManageShares} from "@/perm/perm.js";
 import NProgress from 'nprogress';
 import {useUiStore} from "@/store/ui.js";
 import {useSettingStore} from "@/store/setting.js";
@@ -30,6 +31,13 @@ const routes = [
                     name: 'content',
                     menu: false
                 }
+            },
+            {
+                path: '/code-share',
+                name: 'code-share',
+                component: () => import('@/views/code-share/index.vue'),
+                meta: {title: 'codeShare', name: 'code-share', menu: true},
+                beforeEnter: () => canManageShares() || {name: 'setting'}
             },
             {
                 path: '/settings',

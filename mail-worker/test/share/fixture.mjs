@@ -7,7 +7,9 @@ const file = path => readFileSync(new URL('../../' + path, import.meta.url), 'ut
 export const legacy = file('sql/code-share.up.sql');
 export const upgrade = file('sql/code-share-any.up.sql');
 export const rollback = file('sql/code-share-any.down.sql');
-export const up = legacy + upgrade;
+export const product = file('sql/code-share-product.up.sql');
+export const undoProduct = file('sql/code-share-product.down.sql');
+export const up = legacy + upgrade + product;
 export const down = file('sql/code-share.down.sql');
 const init = file('src/init/init.js');
 const stub = source => ({url:'data:text/javascript,' + encodeURIComponent(source),shortCircuit:true});

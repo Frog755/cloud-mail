@@ -1,173 +1,113 @@
-import { shareDomain } from './store.js';
-
-// Separate documents: the visitor never loads Vue, login storage, third-party
-// scripts, analytics or mail HTML. No dynamic data is interpolated into HTML.
+// The visitor loads no application session, mail HTML or third-party assets.
 const style = `
-*{box-sizing:border-box}body{margin:0;background:#f1f6f5;color:#142f31;font:16px/1.6 system-ui,sans-serif}
-main{max-width:540px;margin:6vh auto;padding:22px}article{padding:clamp(18px,5vw,32px);background:white;border:1px solid #dbe6e6;border-radius:20px;box-shadow:0 12px 45px #1749320b}
-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;color:#12695c;font-weight:700}
-h1{font-size:25px;line-height:1.3;margin:0 0 12px}h2{font-size:17px;margin-top:25px}p,small{font-size:14px;color:#53686c;display:block}
-a{color:#12695c}label{font-weight:600;display:block;margin:15px 0 6px}
-input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid #ccdada;padding:10px;width:100%;background:white;color:inherit}
-button{background:#12695c;color:white;cursor:pointer;border:none;font-weight:600;margin-top:16px}
-button:hover{background:#09534b}button:disabled{opacity:.55;cursor:wait}input:focus-visible,button:focus-visible,select:focus-visible{outline:3px solid #40b9aa}
-textarea{resize:none;font:14px/1.5 monospace;overflow-wrap:anywhere}#address,strong{overflow-wrap:anywhere}
-#panel{background:#eef8f4;border-radius:12px;padding:18px;text-align:center;margin:20px 0}
-output{display:block;font:700 clamp(27px,8vw,42px) monospace;letter-spacing:.08em;color:#09534b;margin:10px 0;user-select:all}
-#message{min-height:1.6em;color:#236b60}section{border-top:1px solid #e5eeee;margin-top:18px;padding-top:16px}
-section button{width:auto;color:#b23939;background:#fff0ed;font-size:14px;padding:6px 16px;margin-top:6px}section button:hover{background:#ffe5dd}
+:root{color-scheme:light dark;--bg:#fafbfc;--card:#fff;--text:#242833;--muted:#585d69;--line:#e4e7ed;--accent:#1064c0;--tint:#edf6ff}
+@media(prefers-color-scheme:dark){:root{--bg:#141414;--card:#1d1e21;--text:#f1f2f5;--muted:#b5bac5;--line:#393b40;--accent:#75baff;--tint:#182b41}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 Inter,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:510px;margin:clamp(0px,6vh,70px) auto;padding:16px}
+header{display:flex;align-items:center;gap:10px;margin:8px 0 20px;font-size:18px;font-weight:600}
+svg{background:#1890ff;border-radius:9px;padding:5px}
+article{padding:clamp(18px,5vw,32px);background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 30px #1b35500a}
+h1{font-size:21px;margin:0 0 16px}
+small,p{color:var(--muted);font-size:13px;display:block}
+#address{display:block;font-size:16px;overflow-wrap:anywhere;user-select:all}
+#panel{background:var(--tint);border-radius:10px;padding:16px;text-align:center;margin-top:16px}
+output{display:block;font:700 clamp(23px,7vw,38px) monospace;letter-spacing:.07em;color:var(--accent);margin:8px 0;user-select:all}
+button{font:inherit;font-weight:600;cursor:pointer;color:white;background:#1064c0;width:100%;padding:10px;border:1px solid transparent;border-radius:7px;margin-top:12px}
+button:hover{filter:brightness(.93)}button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.65;cursor:wait}.clear{color:var(--text);background:var(--card);border-color:var(--line)}
+#copyCode{width:auto;padding:6px 18px}
+#message{color:var(--accent);margin:14px 0 8px}
+#message.closed{color:var(--text);border-top:1px solid var(--line);padding-top:16px}
+#expiresIn{font-weight:600}
+#session p{border-top:1px solid var(--line);margin:20px 0 0;padding-top:14px}
 [hidden]{display:none!important}
-`;
-
-const manage = `
-<h1>接码链接</h1>
-<p>请使用专用地址。任何持有链接的人都能看到有效期内最新来信中的验证码，包括登录码和重置码。请勿绑定重要账号。</p>
-<form id="form" hidden>
-<label for="account">收件地址</label><input id="account" list="suggestions" required maxlength="254" placeholder="输入前缀或完整邮箱" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="hint">
-<datalist id="suggestions"></datalist>
-<small id="hint">只填前缀会补上 @${shareDomain}。开启无人收件后无需注册，也可选择自己的附加地址。主邮箱和他人地址不可用。</small>
-<label for="minutes">有效期</label><select id="minutes">
-<option value="5">5 分钟</option><option value="15" selected>15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="permanent">永久</option></select>
-<small id="warning" hidden>永久链接不会自动到期。不再使用时请立即撤销。</small>
-<button id="issue">生成链接</button>
-</form>
-<div id="result" hidden>
-<label for="link">地址和链接只显示这一次，请私下交付</label>
-<textarea rows="5" readonly autocomplete="off" id="link"></textarea>
-<button id="copy">复制地址和链接</button>
-</div>
-<p id="message" role="status"></p>
-<div id="active"></div>`;
-
-const ownerScript = `
-let accounts = [];
-let pending = false;
-let timer;
-function forget() {
-	$('link').value = '';
-	$('result').hidden = true;
-	clearTimeout(timer);
-}
-async function api(op, data = {}) {
-	const token = localStorage.getItem('token');
-	if (!token) throw Error('请先返回邮箱登录。');
-	const response = await fetch('/api/code-share/' + op, {
-		method: 'POST', headers: {'Content-Type':'application/json', Authorization: token},
-		body: JSON.stringify(data), cache:'no-store', redirect:'error', credentials:'omit'
-	});
-	const value = await response.json();
-	if (value?.code === 401) throw Error('登录已失效，请返回邮箱重新登录。');
-	if (op === 'issue' && response.status === 404) throw Error('无法签发。请检查地址、分享权限和无人收件设置。');
-	if (!response.ok || value?.code) throw Error('请确认分享权限、地址状态和服务配置，刷新后重试。');
-	return value;
-}
-function showActive() {
-	$('active').replaceChildren();
-	for (const account of accounts) {
-		if (!account.shareId || (account.expiresAt !== null && account.expiresAt * 1000 <= Date.now())) continue;
-		const row = document.createElement('section');
-		const name = document.createElement('strong');
-		name.textContent = account.address;
-		const time = document.createElement('small');
-		time.textContent = account.expiresAt === null ? '永久有效，可随时撤销' : '有效至 ' + date(account.expiresAt);
-		const button = document.createElement('button');
-		button.textContent = '撤销链接';
-		button.onclick = () => perform(async () => {
-			forget();
-			await api('revoke', {shareId: account.shareId});
-			account.shareId = null;
-			showActive();
-			message('已撤销。对方已复制的内容无法收回。');
-		});
-		row.append(name,time,button);
-		$('active').append(row);
-	}
-}
-async function perform(action) {
-	if (pending) return;
-	pending = true;
-	$('issue').disabled = true;
-	message('正在处理…');
-	try { await action(); }
-	catch (err) { message(err.message || '操作失败，请刷新重试。'); }
-	finally { pending = false; $('issue').disabled = false; }
-}
-$('account').oninput = forget;
-$('minutes').onchange = () => {
-	forget();
-	$('warning').hidden = $('minutes').value !== 'permanent';
-};
-$('form').onsubmit = event => {
-	event.preventDefault();
-	const input = $('account').value.trim();
-	if (!input || pending) return;
-	const address = input.includes('@') ? input : input + '@${shareDomain}';
-	const item = accounts.find(a => a.address.toLowerCase() === address.toLowerCase());
-	if (item?.shareId && !confirm('重新签发会立即停用这个地址的旧链接。确认继续？')) return;
-	perform(async () => {
-		forget();
-		const ttl = $('minutes').value;
-		const data = await api('issue', {address, minutes:ttl === 'permanent' ? ttl : Number(ttl),
-			...(item?.accountId ? {accountId:item.accountId} : {})});
-		const grant = {address:data.address, accountId:data.accountId, shareId:data.shareId, expiresAt:data.expiresAt};
-		if (item) Object.assign(item, grant);
-		else accounts.unshift(grant);
-		$('link').value = data.address + '\\n' + location.origin + '/api/code-share/view#' + data.key;
-		$('result').hidden = false;
-		timer = setTimeout(forget, 60000);
-		showActive();
-		message('链接将在 60 秒后从此页隐藏。');
-	});
-};
-$('copy').onclick = async () => {
-	try { await navigator.clipboard.writeText($('link').value); message('已复制，请妥善保管。'); }
-	catch { $('link').select(); message('请手动复制选中的内容。'); }
-};
-addEventListener('pagehide', forget);
-addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
-perform(async () => {
-	accounts = await api('list');
-	for (const item of accounts) {
-		if (item.accountId) $('suggestions').append(new Option(item.address, item.address));
-	}
-	$('form').hidden = false;
-	showActive();
-	message('');
-});
-setInterval(showActive, 30000);
 `;
 
 const view = `
 <h1>接收验证码</h1>
-<strong id="address"></strong>
-<div id="panel" hidden><small>最新验证码</small><output id="code"></output><small id="received"></small></div>
+<div id="details" hidden>
+<small>收件邮箱</small><strong id="address"></strong>
+<small id="expiry"></small><small id="expiresIn"></small>
+</div>
+<div id="panel" hidden>
+<small>最新验证码</small><output id="code"></output><small id="received"></small>
+<button id="copyCode">复制验证码</button>
+</div>
 <p role="status" id="message">正在检查链接…</p>
-<small id="expiry"></small>
+<small id="next"></small>
 <button hidden id="refresh">立即刷新</button>
-<p>每 10 秒自动检查。请勿转发链接，刷新整页后需重新打开原链接。</p>`;
+<div id="session">
+<button id="end" class="clear">结束查看并清除本页内容</button>
+<p>请勿转发链接或验证码。切到后台会隐藏内容，结束查看不会撤销链接。刷新整页需重新打开原链接。</p>
+</div>`;
 
 const visitorScript = `
 let key = location.hash.slice(1);
 history.replaceState(null, '', location.pathname);
-let poll, deadline, running = false;
-function clearCode() {
+let poll, deadline, current, ticker, expires = 0, next = 0, blocked = 0;
+function tick() {
+	const now = performance.now();
+	const left = Math.ceil((expires - now) / 1000);
+	if (expires && left <= 0) return stop();
+	if (!$('details').hidden && expires) {
+		const days = Math.floor(left / 86400);
+		const time = [Math.floor(left / 3600) % 24, Math.floor(left / 60) % 60, left % 60];
+		$('expiresIn').textContent = '剩余 ' + (days ? days + ' 天 ' : '') + time.map(n => String(n).padStart(2,'0')).join(':');
+	}
+	$('next').textContent = next ? Math.max(0, Math.ceil((next - now)/1000)) + ' 秒后自动检查' : '';
+	$('refresh').disabled = !!current || now < blocked;
+}
+function scheduleExpiry() {
+	const left = expires - performance.now();
+	if (left <= 0) return stop();
+	deadline = setTimeout(scheduleExpiry, Math.min(left, 2147483647));
+}
+function clearDetails() {
+	$('details').hidden = true;
+	$('expiresIn').textContent = '';
+	$('copyCode').textContent = '复制验证码';
 	$('code').textContent = $('received').textContent = '';
 	$('panel').hidden = true;
-}
-function stop() {
-	key = '';
-	clearTimeout(poll);
-	clearTimeout(deadline);
-	clearCode();
 	$('address').textContent = $('expiry').textContent = '';
+}
+function pause() {
+	current = null;
+	clearInterval(ticker);
+	next = 0;
+	$('next').textContent = '';
+	clearTimeout(poll);
 	$('refresh').hidden = true;
-	message('链接无效或已失效，请向提供者索取新链接。');
+	clearDetails();
+	message('正在检查链接…');
+}
+function stop(ended = false) {
+	key = '';
+	pause();
+	clearTimeout(deadline);
+	$('session').hidden = true;
+	$('message').className = 'closed';
+	message(ended ? '已结束查看。本页内容已清除，链接未撤销。' : '链接无效或已失效，本页内容已清除。');
 }
 async function check() {
-	if (running || document.hidden) return;
+	if (current || document.hidden) return;
+	if (expires && performance.now() >= expires) return stop();
 	if (!/^[0-9a-f]{64}$/.test(key)) return stop();
 	clearTimeout(poll);
-	running = true;
+	clearInterval(ticker);
+	ticker = setInterval(tick, 1000);
+	if (performance.now() < blocked) {
+		next = blocked;
+		tick();
+		message('请求过于频繁，请稍后重试。');
+		poll = setTimeout(check, blocked - performance.now() + 1);
+		return;
+	}
+	next = 0;
+	$('next').textContent = '正在检查…';
+	// Discard responses started before a tab switch, expiry or local exit.
+	const request = {};
+	current = request;
 	$('refresh').disabled = true;
 	let delay = 10000;
 	const start = performance.now();
@@ -176,56 +116,83 @@ async function check() {
 			method:'POST', credentials:'omit', cache:'no-store', redirect:'error',
 			headers:{'X-Share-Key':key}, signal:AbortSignal.timeout(8000)
 		});
+		if (current !== request) return;
 		if (response.status === 404) return stop();
-		if (response.status === 429) delay = 60000;
+		if (response.status === 429) {
+			delay = 60000;
+			blocked = performance.now() + delay;
+		}
 		if (!response.ok) throw Error();
 		const result = await response.json();
-		if (!key || document.hidden) return;
+		if (current !== request || document.hidden) return;
 		clearTimeout(deadline);
 		if (result.expiresAt === null && result.remaining === null) {
 			$('expiry').textContent = '永久有效，提供者可随时撤销';
 		} else {
 			const ttl = result.remaining * 1000 - (performance.now() - start);
 			if (!(ttl > 0)) return stop();
-			deadline = setTimeout(stop, ttl);
+			expires = performance.now() + ttl;
+			scheduleExpiry();
 			$('expiry').textContent = '有效至 ' + date(result.expiresAt);
 		}
+		$('details').hidden = false;
 		$('address').textContent = result.address;
+		if ($('code').textContent !== result.code) $('copyCode').textContent = '复制验证码';
 		$('panel').hidden = !result.code;
 		$('code').textContent = result.code || '';
 		$('received').textContent = result.code ? date(result.receivedAt) + ' 收到' : '';
 		message(result.code ? '仅显示最新来信中识别出的验证码。' : '等待新邮件，或最新来信未识别出验证码。');
 	} catch {
-		clearCode();
+		if (current !== request) return;
+		clearDetails();
 		if (key) message(delay === 60000 ? '请求过于频繁，一分钟后重试。' : '暂时无法读取，稍后自动重试。');
 	} finally {
-		running = false;
-		if (key) {
-			$('refresh').hidden = $('refresh').disabled = false;
+		if (current === request) {
+			current = null;
+			$('refresh').hidden = false;
+			next = performance.now() + delay;
+			tick();
 			poll = setTimeout(check, delay);
 		}
 	}
 }
+$('copyCode').onclick = async () => {
+	const code = $('code').textContent;
+	if (!code) return;
+	try {
+		await navigator.clipboard.writeText(code);
+		if (code === $('code').textContent) $('copyCode').textContent = '已复制';
+	} catch {
+		if (code === $('code').textContent) {
+			getSelection().selectAllChildren($('code'));
+			$('copyCode').textContent = '请手动复制选中内容';
+		}
+	}
+};
 $('refresh').onclick = check;
-document.addEventListener('visibilitychange', () => document.hidden ? clearCode() : check());
-addEventListener('pagehide', stop);
+$('end').onclick = () => stop(true);
+document.addEventListener('visibilitychange', () => {
+	if (!key) return;
+	if (document.hidden) pause();
+	else check();
+});
+addEventListener('pagehide', () => stop());
 check();
 `;
 
-export function page(op, headers) {
+export function page(headers) {
 	const nonce = crypto.randomUUID();
-	const owner = op === 'manage';
 	return new Response(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>接码链接 · Frog Mail</title><style nonce="${nonce}">${style}</style></head>
-<body><main><header>Frog Mail ${owner ? '<a href="/settings">返回邮箱</a>' : ''}</header>
-<article>${owner ? manage : view}</article></main>
+<body><main><header><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.7" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/></svg>Frog Mail</header>
+<article>${view}</article></main>
 <script nonce="${nonce}">
 'use strict';
 const $ = id => document.getElementById(id);
 const message = value => $('message').textContent = value;
 const date = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', {hour12:false});
-${owner ? ownerScript : visitorScript}
+${visitorScript}
 </script></body></html>`, {
 		headers: {
 			...headers, 'Content-Type': 'text/html; charset=UTF-8',

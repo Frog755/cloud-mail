@@ -39,7 +39,7 @@ test('only own extra addresses; no account substitution, role or TTL override',a
 	assert.deepEqual(list.map(x => x.accountId),[12,11]);
 	for (const change of [
 		{accountId:10,address:'main@example.test'}, {accountId:21,address:'three@example.test'},
-		{address:'two@example.test'}, {userId:2}, {minutes:0}, {minutes:61}, {minutes:'5'},
+		{address:'two@example.test'}, {userId:2}, {minutes:0}, {minutes:43201}, {minutes:true}, {minutes:'61'}, {minutes:'5'},
 		{accountId:'11'}, {minutes:1.5}, {address:"' OR 1=1"}
 	]) assert.equal((await post('issue',{...target,...change})).status,404);
 	sql.exec('UPDATE account SET status=1 WHERE account_id=11');

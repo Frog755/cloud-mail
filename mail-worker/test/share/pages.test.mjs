@@ -14,10 +14,11 @@ async function until(predicate) {
 
 // Execute the actual inline scripts against small DOM and clock doubles.
 // Every request goes through the Worker entry. No external network.
-async function open(f, path, owner = false) {
+async function open(f, path) {
 	const location = new URL(path, origin);
 	const html = await (await f.dispatch(new Request(origin + location.pathname))).text();
 	const elements = {};
+	let elapsed = 0;
 	const timers = new Map();
 	const listeners = {};
 	const requests = [];
@@ -36,7 +37,7 @@ async function open(f, path, owner = false) {
 		document:{getElementById:id=>elements[id],createElement,addEventListener:on,hidden:false},
 		location, history:{replaceState(_a,_b,path){location.href = new URL(path,origin).href;}},
 		setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout(ms){timers.delete(ms);},
-		setInterval(){},addEventListener:on,performance,AbortSignal,
+		setInterval(){},clearInterval(){},addEventListener:on,performance:{now:()=>elapsed},AbortSignal,
 		fetch:async(path,init) => {
 			const url = new URL(path,origin);
 			const headers = new Headers(init.headers);
@@ -45,28 +46,14 @@ async function open(f, path, owner = false) {
 			return f.dispatch(new Request(url,{...init,headers}));
 		}
 	};
-	if (owner) Object.assign(context,{
-		localStorage:{getItem:name=>name === 'token' && f.sessions[1]},
-		Option:class { constructor(text){this.text=text;} },confirm:()=>true
-	});
 	runInNewContext(html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1],context);
-	return {el:elements,timers,listeners,requests,location,document:context.document};
+	return {advance:ms=>elapsed+=ms,el:elements,timers,listeners,requests,location,document:context.document};
 }
 
 test('isolated page scripts, issue -> empty -> poll -> hide -> revoke -> clear',async()=>{
 	const f = await fixture();
-	const owner = await open(f,'/api/code-share/manage',true);
-	const {el} = owner;
-	await until(()=>!el.form.hidden && !el.issue.disabled);
-	el.account.value = target.address;
-	el.minutes.value = '15';
-	el.form.onsubmit({preventDefault(){}});
-	await until(()=>!el.result.hidden);
-	const [address,url] = el.link.value.split('\n');
-	assert.equal(address,target.address);
-	assert.ok(url.startsWith(origin+'/api/code-share/view#') && new URL(url).hash.length===65);
-	owner.timers.get(60000)();
-	assert.equal(el.link.value,'');
+	const {key,shareId} = await f.issue();
+	const url = origin + '/api/code-share/view#' + key;
 	const visitor = await open(f,url);
 	await until(()=>!visitor.el.refresh.hidden);
 	assert.equal(visitor.location.hash,'');
@@ -79,11 +66,14 @@ test('isolated page scripts, issue -> empty -> poll -> hide -> revoke -> clear',
 	visitor.document.hidden = true;
 	visitor.listeners.visibilitychange();
 	assert.equal(visitor.el.code.textContent,'');
+	assert.equal(visitor.el.address.textContent,'');
+	assert.equal(visitor.el.expiry.textContent,'');
+	assert.equal(visitor.el.received.textContent,'');
+	assert.ok(!visitor.timers.has(10000));
 	visitor.document.hidden = false;
 	visitor.listeners.visibilitychange();
 	await until(()=>!visitor.el.refresh.disabled);
-	await el.active.children[0].children[2].onclick();
-	assert.equal(el.active.children.length,0);
+	assert.equal((await f.post('revoke',{shareId})).status,200);
 	await visitor.el.refresh.onclick();
 	assert.equal(visitor.el.code.textContent,'');
 	assert.equal(visitor.el.address.textContent,'');
@@ -109,8 +99,57 @@ test('page clears data on network failure and deadline; invalid fragment never p
 	f.env.CODE_SHARE_LIMIT.limit = () => {throw Error('offline');};
 	await view.el.refresh.onclick();
 	assert.equal(view.el.code.textContent,'');
+	assert.equal(view.el.address.textContent,'');
+	assert.equal(view.el.expiry.textContent,'');
 	const deadline = [...view.timers.keys()].find(delay=>delay>800000);
+	view.advance(910000);
 	view.timers.get(deadline)();
 	assert.equal(view.el.address.textContent,'');
 	assert.ok(view.el.refresh.hidden);
+});
+
+test('legacy management address redirects to the private application route', async () => {
+	const f = await fixture();
+	const response = await f.dispatch(new Request(origin+'/api/code-share/manage'));
+	assert.equal(response.status,302);
+	assert.equal(response.headers.get('Location'),'/code-share');
+	assert.match(response.headers.get('Cache-Control'),/no-store/);
+});
+
+test('long expiry is scheduled in safe steps, 429 disables manual checks', async () => {
+	const f = await fixture();
+	const {key} = await f.issue({...target,minutes:43200});
+	const view = await open(f,'/api/code-share/view#'+key);
+	await until(()=>!view.el.refresh.hidden);
+	assert.ok(view.timers.has(2147483647));
+	assert.match(view.el.expiresIn.textContent,/天/);
+	view.advance(2147483647);
+	view.timers.get(2147483647)();
+	assert.ok([...view.timers.keys()].some(n=>n>440000000 && n<450000000));
+	f.env.CODE_SHARE_LIMIT.limit = async () => ({success:false});
+	await view.el.refresh.onclick();
+	assert.ok(view.el.refresh.disabled);
+	assert.equal(view.el.address.textContent,'');
+	await view.el.refresh.onclick();
+	assert.equal(view.requests.length,2);
+	view.advance(450000000);
+	await view.el.refresh.onclick();
+	assert.ok(view.el.session.hidden);
+});
+
+test('ending a visit discards late responses and never resumes polling', async () => {
+	const f = await fixture();
+	const {key} = await f.issue();
+	f.mail();
+	const view = await open(f,'/api/code-share/view#'+key);
+	await until(()=>!view.el.refresh.hidden);
+	const pending = view.el.refresh.onclick();
+	view.el.end.onclick();
+	await pending;
+	view.listeners.visibilitychange();
+	for (const field of ['address','code','expiry','received']) assert.equal(view.el[field].textContent,'');
+	assert.ok(view.el.session.hidden && view.el.refresh.hidden && view.el.panel.hidden);
+	assert.equal(view.timers.size,0);
+	assert.equal(view.requests.length,2);
+	assert.match(view.el.message.textContent,/已结束查看/);
 });
