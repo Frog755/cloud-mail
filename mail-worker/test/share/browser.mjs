@@ -141,6 +141,21 @@ try {
 	await fits(guest);
 	assert.match(await guest.innerText('#expiresIn'),/天/);
 	await shot(guest,'waiting');
+	const incoming = {user_id:0,account_id:0,to_email:address,status:7,code:''};
+	for (let i=0;i<20;i++) mail({...incoming,subject:'row '+i});
+	mail({...incoming,subject:'<img src=x>',content:'<p>Manual<br>lookup</p><script>bad()</script>'});
+	await guest.click('#refresh');
+	await guest.waitForSelector('#rows button');
+	assert.ok(await guest.isHidden('#code'));
+	assert.equal(await guest.locator('#rows img').count(),0);
+	await guest.click('#older');
+	await guest.waitForFunction(()=>document.querySelectorAll('#rows button').length===1);
+	await guest.click('#prev');
+	await guest.waitForFunction(()=>document.querySelectorAll('#rows button').length===20);
+	await guest.locator('#rows button').first().click();
+	await guest.waitForFunction(()=>document.querySelector('#body').textContent.includes('lookup'));
+	await fits(guest);
+	await guest.click('#back');
 	mail({user_id:0,account_id:0,to_email:address,status:7,text:'PRIVATE MESSAGE'});
 	await guest.click('#refresh');
 	await guest.waitForFunction(()=>document.querySelector('#code').textContent === '012345');
@@ -149,6 +164,9 @@ try {
 	assert.ok(await guest.evaluate(()=>window.copied==='012345'));
 	await guest.emulateMedia({colorScheme:'dark'});
 	await shot(guest,'guest',[guest.locator('#code')]);
+	await guest.locator('#rows button').first().click();
+	await guest.waitForFunction(()=>document.querySelector('#body').textContent.includes('PRIVATE'));
+	await fits(guest);
 	const second = await open(false);
 	await second.goto(url);
 	await second.waitForSelector('#panel:not([hidden])');
@@ -166,6 +184,9 @@ try {
 	assert.equal(await guest.innerText('#code'),'');
 	assert.equal(await guest.innerText('#address'),'');
 	assert.ok(await guest.isHidden('#session'));
+	assert.ok(await guest.isHidden('#inbox'));
+	assert.equal(await guest.textContent('#body'),'');
+	assert.equal(await guest.locator('#rows button').count(),0);
 	await shot(guest,'revoked');
 	assert.ok(visits.some(([path,status]) => path.endsWith('/read') && status === 404));
 	// Switch away while a slow successful issue is in flight. The result

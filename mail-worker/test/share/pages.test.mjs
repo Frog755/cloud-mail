@@ -26,7 +26,7 @@ async function open(f, path) {
 		return {
 			tag, hidden:false, textContent:'', value:'', selectedIndex:0, children:[],
 			add(item){this.children.push(item);}, append(...items){this.children.push(...items);},
-			replaceChildren(){this.children=[];}
+			focus(){},replaceChildren(){this.children=[];}
 		};
 	}
 	for (const [markup,tag,id] of html.matchAll(/<(\w+)[^>]*?id="(\w+)"([^>]*)>/g)) {
@@ -58,7 +58,8 @@ test('isolated page scripts, issue -> empty -> poll -> hide -> revoke -> clear',
 	await until(()=>!visitor.el.refresh.hidden);
 	assert.equal(visitor.location.hash,'');
 	assert.equal(visitor.el.address.textContent,target.address);
-	assert.equal(visitor.el.panel.hidden,true);
+	assert.equal(visitor.el.panel.hidden,false);
+	assert.ok(visitor.el.code.hidden && !visitor.el.empty.hidden);
 	f.mail({subject:'private',code:'0123'});
 	await visitor.timers.get(10000)();
 	assert.equal(visitor.el.code.textContent,'0123');
@@ -83,7 +84,7 @@ test('isolated page scripts, issue -> empty -> poll -> hide -> revoke -> clear',
 		assert.equal(path,'/api/code-share/read');
 		assert.equal(init.credentials,'omit');
 		assert.equal(init.cache,'no-store');
-		assert.deepEqual([...headers.keys()],['x-share-key']);
+		assert.deepEqual([...headers.keys()],['x-share-before','x-share-key']);
 	}
 });
 
@@ -152,4 +153,26 @@ test('ending a visit discards late responses and never resumes polling', async (
 	assert.equal(view.timers.size,0);
 	assert.equal(view.requests.length,2);
 	assert.match(view.el.message.textContent,/已结束查看/);
+});
+
+test('read a message without a code, discard late detail, clear inbox and body on expiry',async()=>{
+	const f = await fixture();
+	const {key} = await f.issue();
+	f.mail({code:'',text:'body'});
+	const v = await open(f,'/api/code-share/view#'+key);
+	await until(()=>!v.el.refresh.hidden);
+	assert.ok(v.el.code.hidden && !v.el.inbox.hidden);
+	const row = v.el.rows.children[0];
+	const pending = row.onclick();
+	v.el.back.onclick();
+	await pending;
+	assert.equal(v.el.body.textContent,'');
+	await row.onclick();
+	assert.equal(v.el.body.textContent,'body');
+	const deadline = [...v.timers.keys()].find(delay=>delay>800000);
+	v.advance(910000);
+	v.timers.get(deadline)();
+	assert.ok(v.el.inbox.hidden && v.el.reader.hidden && v.el.panel.hidden);
+	assert.equal(v.el.rows.children.length,0);
+	assert.equal(v.el.body.textContent,'');
 });

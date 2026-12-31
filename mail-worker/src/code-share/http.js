@@ -1,4 +1,4 @@
-import { enabled, issue, list, normalize, read, revoke } from './store.js';
+import { enabled, issue, list, message, normalize, read, revoke } from './store.js';
 import { page } from './pages.js';
 
 const headers = {
@@ -35,14 +35,18 @@ export async function route(req, env, url, authenticated) {
 		}
 		if (req.method === 'GET' && op === 'view') return page(headers);
 		if (req.method !== 'POST' || !sameOrigin(req, url)) return unavailable();
-		if (op === 'read') {
+		if (op === 'read' || op === 'message') {
 			const key = req.headers.get('X-Share-Key') || '';
 			if (!/^[0-9a-f]{64}$/.test(key) || req.headers.has('Authorization')) return unavailable();
 			if (req.body && req.headers.get('Content-Length') !== '0') return unavailable();
 			const ip = req.headers.get('CF-Connecting-IP') || 'local';
 			const rate = await env.CODE_SHARE_LIMIT.limit({ key: 'read:' + ip });
 			if (!rate.success) return json({ error: 'slow' }, 429);
-			const result = await read(env, key);
+			const value = req.headers.get(op === 'read' ? 'X-Share-Before' : 'X-Share-Message');
+			if (value !== null && (!/^[1-9][0-9]{0,15}$/.test(value) || !Number.isSafeInteger(Number(value)))) return unavailable();
+			if (op === 'message' && value === null) return unavailable();
+			const result = op === 'message' ? await message(env, key, Number(value))
+				: await read(env, key, value === null ? undefined : Number(value));
 			return result ? json(result) : unavailable();
 		}
 		if (!['list', 'issue', 'revoke'].includes(op)) return unavailable();

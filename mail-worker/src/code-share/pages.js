@@ -4,10 +4,10 @@ const style = `
 @media(prefers-color-scheme:dark){:root{--bg:#141414;--card:#1d1e21;--text:#f1f2f5;--muted:#b5bac5;--line:#393b40;--accent:#75baff;--tint:#182b41}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 Inter,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif}
-main{max-width:510px;margin:clamp(0px,6vh,70px) auto;padding:16px}
+main{max-width:620px;margin:clamp(0px,3vh,40px) auto;padding:16px}
 header{display:flex;align-items:center;gap:10px;margin:8px 0 20px;font-size:18px;font-weight:600}
 svg{background:#1890ff;border-radius:9px;padding:5px}
-article{padding:clamp(18px,5vw,32px);background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 30px #1b35500a}
+article{padding:clamp(16px,4vw,26px);background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 30px #1b35500a}
 h1{font-size:21px;margin:0 0 16px}
 small,p{color:var(--muted);font-size:13px;display:block}
 #address{display:block;font-size:16px;overflow-wrap:anywhere;user-select:all}
@@ -21,31 +21,154 @@ button:disabled{opacity:.65;cursor:wait}.clear{color:var(--text);background:var(
 #message.closed{color:var(--text);border-top:1px solid var(--line);padding-top:16px}
 #expiresIn{font-weight:600}
 #session p{border-top:1px solid var(--line);margin:20px 0 0;padding-top:14px}
+#panel{border:1px solid var(--accent)}
+#panel:has(output[hidden]){border-color:var(--line)}
+#waiting{display:block;margin:8px 0}
+#toolbar,#pagination,.meta{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#toolbar button,#pagination button,#back{width:auto;padding:5px 12px;margin:0}
+#inbox{margin:16px 0 6px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+h2{font-size:16px;background:var(--bg);margin:0;padding:10px 14px}
+#rows,#reader{overflow:auto;max-height:clamp(210px,40vh,420px);overscroll-behavior:contain}
+#rows button{background:var(--card);color:var(--text);text-align:left;margin:0;border:none;border-radius:0;border-top:1px solid var(--line);padding:11px 14px}
+#rows button:hover,#rows button:focus-visible{background:var(--tint);outline-offset:-3px}
+.meta{color:var(--muted);font-size:12px;font-weight:400;margin-bottom:3px}
+.meta span,#rows strong{white-space:nowrap;display:block;overflow:hidden;text-overflow:ellipsis}
+.meta time{flex-shrink:0}
+#pagination,#reader{padding:12px 14px;border-top:1px solid var(--line)}
+#reader{overflow-wrap:anywhere}
+#subject{margin:12px 0 4px;font-size:16px}
+#body{white-space:pre-wrap;line-height:1.8;border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+#empty{text-align:center}
 [hidden]{display:none!important}
 `;
 
 const view = `
-<h1>接收验证码</h1>
+<h1>接收邮件</h1>
 <div id="details" hidden>
 <small>收件邮箱</small><strong id="address"></strong>
 <small id="expiry"></small><small id="expiresIn"></small>
 </div>
 <div id="panel" hidden>
-<small>最新验证码</small><output id="code"></output><small id="received"></small>
+<small>最新验证码</small><output hidden id="code"></output><strong id="waiting">等待新邮件</strong><small id="received"></small>
 <button id="copyCode">复制验证码</button>
 </div>
 <p role="status" id="message">正在检查链接…</p>
-<small id="next"></small>
+<div id="toolbar"><small id="next"></small>
 <button hidden id="refresh">立即刷新</button>
+</div>
+<section id="inbox" hidden>
+<h2>收件箱</h2>
+<div id="listing">
+<p id="empty">暂无来信</p>
+<div id="rows"></div>
+<div id="pagination" hidden>
+<button class="clear" id="prev">上一页</button>
+<small id="number"></small>
+<button class="clear" id="older">下一页</button>
+</div>
+</div>
+<div id="reader" hidden>
+<button id="back" class="clear">‹ 返回列表</button>
+<h3 id="subject"></h3><small id="from"></small><small id="sent"></small>
+<div id="body" dir="auto" aria-live="polite"></div>
+</div>
+</section>
 <div id="session">
 <button id="end" class="clear">结束查看并清除本页内容</button>
-<p>请勿转发链接或验证码。切到后台会隐藏内容，结束查看不会撤销链接。刷新整页需重新打开原链接。</p>
+<p>请勿转发链接或邮件内容。切到后台会隐藏内容，结束查看不会撤销链接。刷新整页需重新打开原链接。</p>
 </div>`;
 
 const visitorScript = `
 let key = location.hash.slice(1);
 history.replaceState(null, '', location.pathname);
 let poll, deadline, current, ticker, expires = 0, next = 0, blocked = 0;
+const cursors = [Number.MAX_SAFE_INTEGER];
+let reading, lastPage = '';
+function closeMail() {
+	reading = null;
+	$('reader').hidden = true;
+	$('listing').hidden = false;
+	for (const id of ['subject','from','sent','body']) $(id).textContent = '';
+}
+function fetchShare(op, headers) {
+	return fetch('/api/code-share/' + op, {
+		method:'POST', credentials:'omit', cache:'no-store', redirect:'error',
+		headers:{'X-Share-Key':key, ...headers}, signal:AbortSignal.timeout(8000)
+	});
+}
+async function openMail(id) {
+	closeMail();
+	const request = {};
+	reading = request;
+	$('reader').hidden = false;
+	$('listing').hidden = true;
+	$('body').textContent = '正在打开…';
+	$('reader').scrollTop = 0;
+	$('back').focus();
+	try {
+		const response = await fetchShare('message', {'X-Share-Message': String(id)});
+		if (reading !== request) return;
+		if (response.status === 404) return stop();
+		if (response.status === 429) {
+			blocked = performance.now() + 60000;
+			pause();
+			return check();
+		}
+		if (!response.ok) throw Error();
+		const { mail } = await response.json();
+		if (reading !== request || document.hidden) return;
+		if (expires && performance.now() >= expires) return stop();
+		if (!mail) {
+			$('body').textContent = '邮件已不可用，请返回列表刷新。';
+			return;
+		}
+		$('subject').textContent = mail.subject || '（无主题）';
+		$('from').textContent = [mail.name, mail.sender].filter(Boolean).join(' · ');
+		$('sent').textContent = date(mail.receivedAt);
+		$('body').textContent = mail.body || '（无文字正文）';
+	} catch {
+		if (reading === request) $('body').textContent = '暂时无法打开，请返回列表重试。';
+	}
+}
+function changePage(cursor) {
+	if (current || !key) return;
+	if (cursor) cursors.push(cursor);
+	else cursors.pop();
+	$('rows').scrollTop = 0;
+	check();
+}
+function renderInbox(inbox) {
+	if (!inbox) return;
+	$('inbox').hidden = false;
+	const { items, more } = inbox;
+	const signature = JSON.stringify([cursors.length, inbox]);
+	if (signature === lastPage) return;
+	lastPage = signature;
+	$('rows').replaceChildren();
+	for (const mail of items) {
+		const row = document.createElement('button');
+		const meta = document.createElement('span');
+		meta.className = 'meta';
+		const sender = document.createElement('span');
+		sender.textContent = mail.name || mail.sender || '未知发件人';
+		const time = document.createElement('time');
+		time.textContent = date(mail.receivedAt);
+		meta.append(sender, time);
+		const title = document.createElement('strong');
+		title.textContent = mail.subject || '（无主题）';
+		row.append(meta, title);
+		row.onclick = () => openMail(mail.id);
+		$('rows').append(row);
+	}
+	$('empty').hidden = !!items.length;
+	$('pagination').hidden = cursors.length === 1 && !more;
+	$('number').textContent = '第 ' + cursors.length + ' 页';
+	$('prev').disabled = cursors.length === 1;
+	$('older').disabled = !more;
+	$('older').onclick = () => changePage(items.at(-1).id);
+}
+$('prev').onclick = () => changePage();
+$('back').onclick = closeMail;
 function tick() {
 	const now = performance.now();
 	const left = Math.ceil((expires - now) / 1000);
@@ -64,6 +187,13 @@ function scheduleExpiry() {
 	deadline = setTimeout(scheduleExpiry, Math.min(left, 2147483647));
 }
 function clearDetails() {
+	closeMail();
+	lastPage = '';
+	cursors.length = 1;
+	$('inbox').hidden = true;
+	$('rows').replaceChildren();
+	$('older').onclick = null;
+	$('number').textContent = '';
 	$('details').hidden = true;
 	$('expiresIn').textContent = '';
 	$('copyCode').textContent = '复制验证码';
@@ -112,10 +242,7 @@ async function check() {
 	let delay = 10000;
 	const start = performance.now();
 	try {
-		const response = await fetch('/api/code-share/read', {
-			method:'POST', credentials:'omit', cache:'no-store', redirect:'error',
-			headers:{'X-Share-Key':key}, signal:AbortSignal.timeout(8000)
-		});
+		const response = await fetchShare('read', {'X-Share-Before': String(cursors.at(-1))});
 		if (current !== request) return;
 		if (response.status === 404) return stop();
 		if (response.status === 429) {
@@ -138,10 +265,15 @@ async function check() {
 		$('details').hidden = false;
 		$('address').textContent = result.address;
 		if ($('code').textContent !== result.code) $('copyCode').textContent = '复制验证码';
-		$('panel').hidden = !result.code;
+		$('panel').hidden = false;
+		$('code').hidden = $('copyCode').hidden = !result.code;
+		$('waiting').hidden = !!result.code;
+		$('waiting').textContent = result.inbox?.items.length ? '最新来信未识别出验证码' : '等待新邮件';
+		renderInbox(result.inbox);
 		$('code').textContent = result.code || '';
 		$('received').textContent = result.code ? date(result.receivedAt) + ' 收到' : '';
-		message(result.code ? '仅显示最新来信中识别出的验证码。' : '等待新邮件，或最新来信未识别出验证码。');
+		message(!result.inbox ? '此链接仅提供验证码。' : result.code ? '已从最新来信中识别。' :
+			result.inbox.items.length ? '可在下方打开邮件，手动查找验证码。' : '新邮件送达后将自动显示。');
 	} catch {
 		if (current !== request) return;
 		clearDetails();
