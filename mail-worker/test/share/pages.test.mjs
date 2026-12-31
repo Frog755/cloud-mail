@@ -176,3 +176,47 @@ test('read a message without a code, discard late detail, clear inbox and body o
 	assert.equal(v.el.rows.children.length,0);
 	assert.equal(v.el.body.textContent,'');
 });
+
+test('readable fragment binds both reads to the granted address and clears on revocation',async()=>{
+	const f = await fixture();
+	const address = 'one+%/#@frog755.cc.cd';
+	const {key,shareId} = await f.issue({address,minutes:5});
+	f.mail({user_id:0,account_id:0,status:7,to_email:address,text:'test'});
+	const v = await open(f,'/api/code-share/view#one+%25%2F%23@frog755.cc.cd/'+key);
+	await until(()=>!v.el.refresh.hidden);
+	assert.ok(!v.location.hash && !v.location.search);
+	assert.equal(v.el.address.textContent,address);
+	await v.el.rows.children[0].onclick();
+	assert.ok(v.el.body.textContent && v.el.code.textContent);
+	for (const {headers,path} of v.requests) {
+		assert.equal(headers.get('X-Share-Address'),address);
+		assert.ok(!path.includes('@') && !path.includes(key));
+	}
+	await f.post('revoke',{shareId});
+	await v.el.refresh.onclick();
+	assert.ok(!v.el.address.textContent && !v.el.body.textContent && !v.el.code.textContent && v.el.inbox.hidden);
+});
+
+test('mismatched address, malformed fragments and same-tab change never show the previous grant',async()=>{
+	const f = await fixture();
+	const {key} = await f.issue();
+	const id = f.mail();
+	const v = await open(f,'/api/code-share/view#'+key);
+	await until(()=>!v.el.refresh.hidden);
+	const wrong = 'two@example.test';
+	v.location.hash = wrong+'/'+key;
+	v.listeners.hashchange();
+	assert.ok(v.el.inbox.hidden && !v.el.address.textContent && !v.el.code.textContent);
+	await until(()=>v.el.session.hidden);
+	assert.ok(!v.location.hash && v.el.session.hidden);
+	const res = await f.post('message',undefined,null,{'X-Share-Key':key,'X-Share-Address':wrong,'X-Share-Message':String(id)});
+	assert.equal(res.status,404);
+	for (const prefix of ['/', 'x/y/', 'broken%zz@example.test/', '%0A@example.test/', 'no-domain/']) {
+		const bad = await open(f,'/api/code-share/view#'+prefix+key);
+		assert.ok(!bad.location.hash && bad.el.session.hidden && !bad.requests.length);
+	}
+	v.location.hash = target.address+'/'+key;
+	v.listeners.hashchange();
+	await until(()=>!v.el.refresh.hidden);
+	assert.equal(v.el.address.textContent,target.address);
+});

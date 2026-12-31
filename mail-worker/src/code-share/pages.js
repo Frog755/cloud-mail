@@ -79,8 +79,25 @@ const view = `
 </div>`;
 
 const visitorScript = `
-let key = location.hash.slice(1);
-history.replaceState(null, '', location.pathname);
+let key = '', mailbox = '';
+function start() {
+	const fragment = location.hash.slice(1);
+	history.replaceState(null, '', location.pathname);
+	stop();
+	expires = 0;
+	// Legacy links have only the key. Decode the mailbox once, preserving '+'.
+	const parts = fragment.split('/');
+	if (parts.length === 2) {
+		try { mailbox = decodeURIComponent(parts[0]); } catch { return; }
+		if (!/^[!-~]{1,64}@[-a-z0-9.]+$/.test(mailbox) || mailbox.length > 254) return stop();
+	} else if (parts.length !== 1) return;
+	key = parts.at(-1);
+	if (!/^[0-9a-f]{64}$/.test(key)) return stop();
+	$('session').hidden = false;
+	$('message').className = '';
+	message('正在检查链接…');
+	check();
+}
 let poll, deadline, current, ticker, expires = 0, next = 0, blocked = 0;
 const cursors = [Number.MAX_SAFE_INTEGER];
 let reading, lastPage = '';
@@ -93,7 +110,7 @@ function closeMail() {
 function fetchShare(op, headers) {
 	return fetch('/api/code-share/' + op, {
 		method:'POST', credentials:'omit', cache:'no-store', redirect:'error',
-		headers:{'X-Share-Key':key, ...headers}, signal:AbortSignal.timeout(8000)
+		headers:{'X-Share-Key':key, ...(mailbox && {'X-Share-Address':mailbox}), ...headers}, signal:AbortSignal.timeout(8000)
 	});
 }
 async function openMail(id) {
@@ -212,7 +229,7 @@ function pause() {
 	message('正在检查链接…');
 }
 function stop(ended = false) {
-	key = '';
+	key = mailbox = '';
 	pause();
 	clearTimeout(deadline);
 	$('session').hidden = true;
@@ -222,7 +239,7 @@ function stop(ended = false) {
 async function check() {
 	if (current || document.hidden) return;
 	if (expires && performance.now() >= expires) return stop();
-	if (!/^[0-9a-f]{64}$/.test(key)) return stop();
+	if (!key) return;
 	clearTimeout(poll);
 	clearInterval(ticker);
 	ticker = setInterval(tick, 1000);
@@ -252,6 +269,7 @@ async function check() {
 		if (!response.ok) throw Error();
 		const result = await response.json();
 		if (current !== request || document.hidden) return;
+		if (mailbox && result.address !== mailbox) return stop();
 		clearTimeout(deadline);
 		if (result.expiresAt === null && result.remaining === null) {
 			$('expiry').textContent = '永久有效，提供者可随时撤销';
@@ -309,7 +327,8 @@ document.addEventListener('visibilitychange', () => {
 	else check();
 });
 addEventListener('pagehide', () => stop());
-check();
+addEventListener('hashchange', start);
+start();
 `;
 
 export function page(headers) {
