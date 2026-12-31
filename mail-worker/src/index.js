@@ -1,4 +1,5 @@
 import app from './hono/webs';
+import { route as shareRoute } from './code-share/http.js';
 import { email } from './email/email';
 import userService from './service/user-service';
 import verifyRecordService from './service/verify-record-service';
@@ -22,6 +23,14 @@ export default {
 		// 邮件图片代理：验证邮件正文包含目标 URL 后，由 Worker 代拉图片。
 		if (url.pathname === '/proxy') {
 			return proxyService.fetchImage({ env }, url.searchParams);
+		}
+
+		if (url.pathname.startsWith('/api/code-share/')) {
+			return shareRoute(req, env, url, () => {
+				const path = new URL(req.url);
+				path.pathname = path.pathname.slice(4);
+				return app.fetch(new Request(path, req), env, ctx);
+			});
 		}
 
 		if (url.pathname.startsWith('/api/')) {
