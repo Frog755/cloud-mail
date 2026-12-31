@@ -115,7 +115,16 @@ try {
 	assert.equal(await scalar("SELECT count(*) n FROM email WHERE account_id=0 AND user_id=0 AND status=7 AND is_del=0"),3);
 	assert.equal(await scalar("SELECT count(*) n FROM account"),2);
 	assert.equal((await (await read(grant.key)).json()).code,'032156');
+	const guest = (op,headers) => mf.dispatchFetch(origin+'/api/code-share/'+op,{
+		method:'POST',headers:{Origin:origin,'X-Share-Key':grant.key,...headers}
+	});
+	const page = await (await guest('read',{'X-Share-Before':String(Number.MAX_SAFE_INTEGER)})).json();
+	assert.equal(page.inbox.items.length,2);
+	const openMail = () => guest('message',{'X-Share-Message':String(page.inbox.items[1].id)});
+	assert.ok((await (await openMail()).json()).mail.body.includes('private body'));
 	assert.equal((await manage('revoke',{shareId:grant.shareId})).status,200);
+	assert.equal((await openMail()).status,404);
+	console.log('PASS D1 catch-all history, detail and revocation');
 	assert.equal((await read(grant.key)).status,404);
 	const rotated = await (await manage('issue',orphan)).json();
 	await run("INSERT INTO account(account_id,user_id,email) VALUES(3,1,'RANDOM.001@frog755.cc.cd')");

@@ -4,7 +4,7 @@
       <section>
         <header>
           <h2>生成接码链接</h2>
-          <span class="muted">仅展示最新来信中的验证码</span>
+          <span class="muted">最新验证码与收件箱</span>
         </header>
         <form id="form" @submit.prevent="issue">
           <div class="grid">
@@ -39,7 +39,7 @@
             <el-button id="issue" type="primary" native-type="submit" size="large" :loading="busy === 'issue'"
                        :disabled="!ready || !!busy || !valid || !input">{{ existing ? '重新签发' : '生成链接' }}</el-button>
           </div>
-          <p class="notice">请使用专用地址。持有链接的人可能看到登录码或重置码，请勿绑定重要账号。发现泄露请立即撤销。</p>
+          <p class="notice">持有新链接的人能查看该地址的全部来信和正文，包括签发前的历史邮件。请使用专用地址，勿绑定重要账号。旧版接码链接需重新签发才能查看收件箱。</p>
         </form>
         <div id="result" v-if="result">
           <header><h3>链接已生成</h3><span>{{ result.expiresAt === null ? '永久有效' : '有效至 ' + date(result.expiresAt) }}</span></header>

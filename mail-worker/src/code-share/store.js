@@ -1,3 +1,5 @@
+import { parseHTML } from 'linkedom';
+
 // D1 default sessions read from the primary. Do not cache grant lookups.
 export const shareDomain = 'frog755.cc.cd';
 
@@ -83,7 +85,7 @@ export async function issue(env, owner, accountId, address, minutes, receiveOpen
 			after_id = excluded.after_id, revoked_at = NULL, latest_id = NULL
 		WHERE code_share.user_id = excluded.user_id OR revoked_at IS NOT NULL OR expires_at <= unixepoch()
 		RETURNING address, account_id AS accountId, share_id AS shareId, expires_at AS expiresAt, issued_at AS issuedAt, unixepoch() AS serverTime
-	`).bind(address, base, crypto.randomUUID(), await digest(key),
+	`).bind(address, base, crypto.randomUUID(), await digest('inbox:' + key),
 		minutes === 'permanent' ? null : minutes * 60, owner, accountId, accountId,
 		receiveOpen && acceptsDomain(env) ? shareDomain : null).first();
 	return row && { ...row, key };
@@ -109,33 +111,87 @@ function extract(row) {
 	return null;
 }
 
-export async function read(env, key) {
-	const row = await env.db.prepare(`
-		SELECT s.user_id, s.address, s.expires_at, unixepoch() AS now,
-		       unixepoch(e.create_time) AS received, substr(e.code,1,9) AS code,
-		       substr(e.subject,1,512) AS subject, substr(e.text,1,8192) AS plain,
-		       substr(e.content,1,16384) AS html
-		FROM code_share s
+// An inbox grant has a distinct hash namespace. Legacy keys retain code-only
+// access until the owner explicitly reissues the link.
+const grant = `FROM code_share s
 		LEFT JOIN account a ON a.account_id = s.account_id
-		JOIN user u ON u.user_id = s.user_id
-		LEFT JOIN email e ON e.email_id = s.latest_id AND e.email_id > s.after_id
-			AND ((e.user_id = s.user_id AND e.account_id = s.account_id AND e.status = 0)
-				OR (s.account_id IS NULL AND e.user_id = 0 AND e.account_id = 0 AND e.status = 7))
-			AND e.to_email = s.address COLLATE NOCASE AND e.type = 0 AND e.is_del = 0
-			AND unixepoch(e.create_time) BETWEEN s.issued_at AND unixepoch()
-			AND (s.expires_at IS NULL OR unixepoch(e.create_time) < s.expires_at)
-		WHERE s.key_hash = ? AND s.revoked_at IS NULL
+		JOIN user u ON u.user_id = s.user_id`;
+const authorized = `WHERE s.key_hash IN (?, ?) AND s.revoked_at IS NULL
 			AND s.issued_at <= unixepoch() AND (s.expires_at IS NULL OR s.expires_at > unixepoch()) AND ${eligible}
 			AND (u.email = ? OR EXISTS (
 				SELECT 1 FROM role r JOIN role_perm rp ON rp.role_id = r.role_id
 				JOIN perm p ON p.perm_id = rp.perm_id
 				WHERE r.role_id = u.type AND p.type = 2 AND p.perm_key = 'account:query'
-			))
-	`).bind(await digest(key), acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
+			))`;
+const delivered = `((e.user_id = s.user_id AND e.account_id = s.account_id AND e.status = 0)
+				OR (s.account_id IS NULL AND e.user_id = 0 AND e.account_id = 0 AND e.status = 7))
+			AND e.to_email = s.address COLLATE NOCASE AND e.type = 0 AND e.is_del = 0
+			AND unixepoch(e.create_time) <= unixepoch()`;
+
+export async function read(env, key, before) {
+	const inboxHash = await digest('inbox:' + key);
+	const row = await env.db.prepare(`
+		SELECT s.user_id, s.address, s.expires_at, s.key_hash, unixepoch() AS now,
+		       unixepoch(e.create_time) AS received, substr(e.code,1,9) AS code,
+		       substr(e.subject,1,512) AS subject, substr(e.text,1,8192) AS plain,
+		       substr(e.content,1,16384) AS html
+		${grant}
+		LEFT JOIN email e ON e.email_id = s.latest_id AND e.email_id > s.after_id
+			AND ${delivered} AND unixepoch(e.create_time) >= s.issued_at
+			AND (s.expires_at IS NULL OR unixepoch(e.create_time) < s.expires_at)
+		${authorized}
+	`).bind(inboxHash, await digest(key), acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
 	if (!row || !enabled(env, row.user_id)) return null;
 	const code = extract(row);
-	return {
+	const result = {
 		address: row.address, code, receivedAt: code ? row.received : null,
 		expiresAt: row.expires_at, remaining: row.expires_at === null ? null : row.expires_at - row.now
 	};
+	if (before !== undefined && row.key_hash === inboxHash) {
+		result.inbox = await inbox(env, inboxHash, before);
+		if (!result.inbox) return null;
+	}
+	return result;
+}
+
+const size = 20;
+const summary = `e.email_id AS id, e.subject, e.name, e.send_email AS sender, unixepoch(e.create_time) AS receivedAt`;
+
+// Recheck the live grant in the same statement as every mailbox read.
+// A cursor or message id can only narrow the exact envelope and ownership scope.
+async function inbox(env, hash, before) {
+	const { results } = await env.db.prepare(`
+		SELECT s.user_id, ${summary}
+		${grant}
+		LEFT JOIN email e ON ${delivered} AND e.email_id < ?
+		${authorized}
+		ORDER BY e.email_id DESC LIMIT ${size + 1}
+	`).bind(before, hash, null, acceptsDomain(env) ? shareDomain : null, env.admin || null).all();
+	if (!enabled(env, results[0]?.user_id)) return null;
+	const items = results[0].id === null ? [] : results.slice(0, size).map(({user_id, ...mail}) => mail);
+	return { items, more: results.length > size };
+}
+
+// Convert HTML-only mail to inert text in the Worker. No remote resources,
+// executable markup, tracking pixels or other recipients reach the page.
+function bodyText(html) {
+	if (!html) return '';
+	const { document } = parseHTML('<div>' + html + '</div>');
+	for (const el of document.querySelectorAll('head,style,script,template,iframe,object,svg,noscript')) el.remove();
+	for (const el of document.querySelectorAll('img[alt]')) el.replaceWith(el.getAttribute('alt'));
+	for (const el of document.querySelectorAll('br,p,div,li,tr,td,h1,h2,h3,h4,h5,h6,blockquote,hr,section,article')) el.after('\n');
+	return document.textContent?.trim() || Array.from(document.childNodes, el => el.textContent).join('').trim();
+}
+
+export async function message(env, key, id) {
+	const row = await env.db.prepare(`
+		SELECT s.user_id, ${summary}, e.text, e.content
+		${grant}
+		LEFT JOIN email e ON ${delivered} AND e.email_id = ?
+		${authorized}
+	`).bind(id, await digest('inbox:' + key), null, acceptsDomain(env) ? shareDomain : null, env.admin || null).first();
+	if (!row || !enabled(env, row.user_id)) return null;
+	if (row.id === null) return { mail: null };
+	const { user_id, text, content, ...mail } = row;
+	return { mail: { ...mail, body: text?.trim() ? text : bodyText(content) } };
 }
